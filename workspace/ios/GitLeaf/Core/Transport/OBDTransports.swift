@@ -402,7 +402,7 @@ public final class BLEOBDTransport: NSObject, OBDTransport, CBCentralManagerDele
         }
         txChar = pair.tx
         rxChar = pair.rx
-        trace?("EVT", "Chosen TX \(pair.tx.uuidString) RX \(pair.rx.uuid.uuidString) service \(pair.service)")
+        trace?("EVT", "Chosen TX \(pair.tx.uuid.uuidString) RX \(pair.rx.uuid.uuidString) service \(pair.service)")
         arm("notify", seconds: OBDTiming.notifySeconds, failure: "Timed out enabling Bluetooth notifications.")
         peripheral.setNotifyValue(true, for: pair.rx)
     }
