@@ -419,10 +419,9 @@ def format_abrp_telemetry(
     utc_timestamp: int,
 ) -> dict[str, object]:
     """Build an ABRP (A Better Routeplanner) Live Telemetry JSON payload."""
-    return {
+    payload: dict[str, object] = {
         "utc": utc_timestamp,
         "soc": summary.real_soc_pct,
-        "soh": summary.soh_pct or 0,
         "power": summary.power_kw,
         "speed": vcm.speed_kmh,
         "is_charging": summary.power_kw < -1.0 and vcm.gear.upper() == "P",
@@ -430,6 +429,9 @@ def format_abrp_telemetry(
         "ext_temp": vcm.ambient_temp_c,
         "odometer": vcm.odometer_km,
     }
+    if summary.soh_pct is not None:
+        payload["soh"] = summary.soh_pct
+    return payload
 
 
 def export_trips_csv(trips: list[dict[str, object]]) -> str:

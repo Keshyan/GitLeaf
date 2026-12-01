@@ -195,8 +195,7 @@ public enum CockpitDisplay {
 
     public static func readout(state: CockpitConnectionState, readings: CockpitReadings) -> CockpitReadout {
         let caption = stateText(state)
-        let seeded = state != .demo && DemoFingerprint.matches(readings)
-        let show = (state == .live || state == .demo) && !seeded
+        let show = state == .live || state == .demo
         if !show {
             let dash = "—"
             return CockpitReadout(
@@ -220,9 +219,9 @@ public enum CockpitDisplay {
         let soc = readings.realSocPct.map { String(format: "%.1f%%", $0) } ?? "—"
         let dashLine: String
         if let dash = readings.dashSocPct, let gids = readings.gids {
-            dashLine = String(format: "Dash %.1f%% • %d GIDs", dash, gids)
+            dashLine = String(format: "≈dash %.1f%% • %d GIDs", dash, gids)
         } else if let dash = readings.dashSocPct {
-            dashLine = String(format: "Dash %.1f%%", dash)
+            dashLine = String(format: "≈dash %.1f%%", dash)
         } else {
             dashLine = caption
         }
@@ -287,7 +286,7 @@ public enum AdapterReply: Sendable {
     case timeout
     case noData
     case garbage
-    case notReady
+    case notReady(length: Int)
     case battery(LeafBatterySummary)
     case tpms(LeafTPMS)
 }
@@ -308,7 +307,7 @@ public enum AdapterReplyClassifier {
                 if let payload = try? ISOTPAssembler().assemble(frames: frames),
                    payload.count >= 2, payload[0] == 0x61, payload[1] == 0x01,
                    LeafCANParser.group1Layout(length: payload.count) == nil {
-                    return .notReady
+                    return .notReady(length: payload.count)
                 }
                 if let payload = try? ISOTPAssembler().assemble(frames: frames),
                    let pressures = LeafCANParser.decodeTPMS(payload) {
@@ -354,6 +353,10 @@ public final class TelemetryStore {
     private var hasFreshBatteryDecode = false
     /// True only after group 1 decoded during the poll that is in progress.
     public private(set) var group1ThisPoll = false
+    public private(set) var statusHint: String?
+    private var wakeUpReplies = 0
+    private var rememberedHx: Double?
+    private var rememberedSoh: Double?
 
     public init(savedAdapterID: String? = nil) {
         selectedAdapterID = AdapterSelectionStore.initialID(saved: savedAdapterID)
@@ -456,7 +459,13 @@ public final class TelemetryStore {
             consecutiveFailures += 1
             sawNoData = false
             sawParseError = true
-        case .notReady:
+        case .notReady(let length):
+            if length == 0x2C {
+                wakeUpReplies += 1
+                if wakeUpReplies >= 3 {
+                    statusHint = "LBC answering wake-up layout (len 0x2C) — turn the car to READY"
+                }
+            }
             if !hasFreshBatteryDecode {
                 sawNoData = true
                 sawParseError = false
@@ -476,6 +485,8 @@ public final class TelemetryStore {
 
     /// Group `61` health. It does not refresh `lastDecodeAt` or the failure count.
     public func mergeGroup61(hxPct: Double, sohPct: Double) {
+        rememberedHx = hxPct
+        rememberedSoh = sohPct
         guard !demoEnabled, group1ThisPoll, let current = battery else { return }
         battery = LeafBatterySummary(
             packVoltageV: current.packVoltageV,
@@ -575,7 +586,24 @@ public final class TelemetryStore {
             recompute(now: now)
             return
         }
-        battery = summary
+        wakeUpReplies = 0
+        statusHint = nil
+        let keptHx = summary.hxPct ?? rememberedHx
+        let keptSoh = summary.sohPct ?? rememberedSoh
+        battery = LeafBatterySummary(
+            packVoltageV: summary.packVoltageV,
+            packCurrentA: summary.packCurrentA,
+            powerKw: summary.powerKw,
+            hxPct: keptHx,
+            realSocPct: summary.realSocPct,
+            dashSocPct: summary.dashSocPct,
+            ahr: summary.ahr,
+            sohPct: keptSoh,
+            gids: summary.gids,
+            remainingKwh: summary.remainingKwh,
+            qcCount: summary.qcCount,
+            l1L2Count: summary.l1L2Count
+        )
         hasFreshBatteryDecode = true
         group1ThisPoll = true
         consecutiveFailures = 0
@@ -595,6 +623,10 @@ public final class TelemetryStore {
         dtcs = []
         hasFreshBatteryDecode = false
         group1ThisPoll = false
+        statusHint = nil
+        wakeUpReplies = 0
+        rememberedHx = nil
+        rememberedSoh = nil
     }
 
     private func recompute(now: Date = Date()) {

@@ -28,7 +28,7 @@ struct AdapterLogView: View {
                             .textSelection(.enabled)
                             .id("log-bottom")
                     }
-                    .onChange(of: vm.rawLogText) { _, _ in
+                    .onChange(of: vm.logEntryCount) { _, _ in
                         if !screenshotMode {
                             proxy.scrollTo("log-bottom", anchor: .bottom)
                         }

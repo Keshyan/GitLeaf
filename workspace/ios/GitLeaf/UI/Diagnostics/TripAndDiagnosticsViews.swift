@@ -47,13 +47,17 @@ struct TripEnergyView: View {
                     }
                     .disabled(vm.trips.isEmpty || vm.demoEnabled)
 
-                    ShareLink(
-                        item: TelemetryExporter.abrpJSON(battery: vm.battery ?? LeafBatterySummary(packVoltageV: 0, packCurrentA: 0, powerKw: 0, hxPct: 0, realSocPct: 0, dashSocPct: 0, ahr: 0, sohPct: 0, gids: 0, remainingKwh: 0, qcCount: 0, l1L2Count: 0), temps: vm.temps ?? LeafThermistors(tempsC: [], minC: 0, maxC: 0, avgC: 0, heaterActive: false), vcm: vm.vcm ?? LeafVCMState(speedKmh: 0, gear: "?", ambientTempC: 0, odometerKm: 0, climateKw: 0)),
-                        subject: Text("GitLeaf ABRP Live Telemetry JSON")
-                    ) {
-                        Label("Share ABRP Telemetry Snapshot", systemImage: "paperplane.fill")
+                    if let battery = vm.battery, let temps = vm.temps, let vcm = vm.vcm, vm.cockpitState == .live, !vm.demoEnabled {
+                        ShareLink(
+                            item: TelemetryExporter.abrpJSON(battery: battery, temps: temps, vcm: vcm),
+                            subject: Text("GitLeaf ABRP Live Telemetry JSON")
+                        ) {
+                            Label("Share ABRP Telemetry Snapshot", systemImage: "paperplane.fill")
+                        }
+                    } else {
+                        Text("ABRP export waits for a live battery reading.")
+                            .foregroundStyle(.secondary)
                     }
-                    .disabled(vm.demoEnabled || vm.cockpitState != .live)
                 }
 
                 if !vm.trips.isEmpty {
@@ -61,11 +65,9 @@ struct TripEnergyView: View {
                         ForEach(vm.trips) { trip in
                             HStack {
                                 VStack(alignment: .leading, spacing: 3) {
-                                    Text(trip.distanceIsEstimated
-                                         ? String(format: "%.1f km (estimated) • %.0f Wh/km", trip.distanceKm, trip.whPerKm)
-                                         : String(format: "%.1f km • %.0f Wh/km", trip.distanceKm, trip.whPerKm))
+                                    Text(tripLine(trip))
                                         .font(.subheadline.weight(.semibold))
-                                    Text(String(format: "SoC %.0f%% → %.0f%% • Regen +%.2f kWh", trip.startSocPct, trip.endSocPct, trip.regenKwh))
+                                    Text(regenLine(trip))
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)
                                     if !trip.fromLiveAdapter {
@@ -75,7 +77,7 @@ struct TripEnergyView: View {
                                     }
                                 }
                                 Spacer()
-                                Text(String(format: "%.2f kWh", trip.energyUsedKwh))
+                                Text(trip.energyUsedKwh.map { String(format: "%.2f kWh", $0) } ?? "—")
                                     .font(.caption.monospacedDigit())
                                     .foregroundStyle(.cyan)
                             }
@@ -92,6 +94,24 @@ struct TripEnergyView: View {
             .navigationTitle("Trip & Energy")
         }
     }
+}
+
+private func tripLine(_ trip: TripRecord) -> String {
+    if trip.distanceIsEstimated, trip.energyUsedKwh == nil {
+        return "— km"
+    }
+    if trip.distanceIsEstimated, let wh = trip.whPerKm {
+        return String(format: "%.1f km (estimated) • %.0f Wh/km", trip.distanceKm, wh)
+    }
+    if let wh = trip.whPerKm {
+        return String(format: "%.1f km • %.0f Wh/km", trip.distanceKm, wh)
+    }
+    return String(format: "%.1f km", trip.distanceKm)
+}
+
+private func regenLine(_ trip: TripRecord) -> String {
+    let regen = trip.regenKwh.map { String(format: "Regen +%.2f kWh", $0) } ?? "Regen —"
+    return "SoC \(String(format: "%.0f%%", trip.startSocPct)) → \(String(format: "%.0f%%", trip.endSocPct)) • \(regen)"
 }
 
 private struct RangeRow: View {

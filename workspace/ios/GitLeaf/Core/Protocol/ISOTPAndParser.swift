@@ -242,9 +242,9 @@ public enum LeafCANParser {
         )
     }
 
-    public static func describePollReply(command: String, raw: String) -> String {
+    public static func describePollReply(command: String, raw: String, expectedRxID: UInt16) -> String {
         let assembler = ISOTPAssembler()
-        let frames = assembler.parseELMLines(raw)
+        let frames = assembler.parseELMLines(raw, expectedRxID: expectedRxID)
         let payload = try? assembler.assemble(frames: frames)
         let len = payload?.count ?? 0
         let head = payload?.prefix(4).map { String(format: "%02X", $0) }.joined(separator: " ") ?? ""

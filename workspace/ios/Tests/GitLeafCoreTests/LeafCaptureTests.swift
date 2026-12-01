@@ -18,6 +18,17 @@ enum LeafCaptures {
     /// Same first frame with ATS0 spaces removed.
     static let ze1CompactFirst = "7BB10356101FFFFFC18"
 
+    /// OVMS ZE0 sample 1, reply_data plus the `61 01` header, length 0x29.
+    static let ze0Spaced = """
+    7BB 10 29 61 01 00 00 02 0D
+    7BB 21 02 87 00 00 03 63 FF
+    7BB 22 FF FF FF 00 1C 2A F8
+    7BB 23 9A 89 2E 4B 03 A4 00
+    7BB 24 5C 26 9A 00 0E CF 81
+    7BB 25 00 09 D7 B0 80 00 01
+    >
+    """
+
     /// OVMS AZE0 sample, reply_data plus the `61 01` header, length 0x2B.
     static let aze0Spaced = """
     7BB 10 2B 61 01 FF FF FC 4E
@@ -69,7 +80,7 @@ final class LeafCaptureTests: XCTestCase {
         XCTAssertNil(summary.hxPct)
         XCTAssertNil(summary.sohPct)
         XCTAssertNil(summary.gids)
-        XCTAssertEqual(LeafCANParser.describePollReply(command: "21 01", raw: LeafCaptures.ze1Spaced), "decoded 21 01 OK len=53 layout=ZE1")
+        XCTAssertEqual(LeafCANParser.describePollReply(command: "21 01", raw: LeafCaptures.ze1Spaced, expectedRxID: 0x7BB), "decoded 21 01 OK len=53 layout=ZE1")
     }
 
     func testAZE0CaptureUsesTheShorterLayout() throws {
@@ -102,6 +113,50 @@ final class LeafCaptureTests: XCTestCase {
         """))
         XCTAssertNotEqual(store.state, .live)
         XCTAssertEqual(store.state, .waitingForData)
+    }
+
+    func testZE0CaptureDecodesTheFirstOVMSSample() throws {
+        let payload = try ISOTPAssembler().assemble(rawELMResponse: LeafCaptures.ze0Spaced, expectedRxID: 0x7BB)
+        XCTAssertEqual(payload.count, 0x29)
+        let summary = try XCTUnwrap(LeafCANParser.decodeLBCGroup1(payload))
+        XCTAssertEqual(summary.packVoltageV, 395.61)
+        XCTAssertEqual(summary.packCurrentA, 0.51)
+        XCTAssertEqual(summary.realSocPct, 97.06)
+        XCTAssertEqual(summary.ahr, 64.5)
+        XCTAssertEqual(summary.hxPct, 98.82)
+    }
+
+    func testPersistentWakeupLayoutAsksForReady() {
+        let store = TelemetryStore()
+        store.markReady()
+        let frame = """
+        7BB 10 2C 61 01 00 00 00 00
+        7BB 21 00 00 00 00 00 00 00
+        7BB 22 00 00 00 00 00 00 00
+        7BB 23 00 00 00 00 00 00 00
+        7BB 24 00 00 00 00 00 00 00
+        7BB 25 00 00 00 00 00 00 00
+        7BB 26 00 00 00
+        >
+        """
+        store.ingest(result: .success(frame))
+        store.ingest(result: .success(frame))
+        XCTAssertNil(store.statusHint)
+        store.ingest(result: .success(frame))
+        XCTAssertEqual(store.statusHint, "LBC answering wake-up layout (len 0x2C) — turn the car to READY")
+        XCTAssertNotEqual(store.state, .live)
+    }
+
+    func testFailedGroup61KeepsThePreviousHealth() {
+        let store = TelemetryStore()
+        store.markReady()
+        store.ingest(result: .success(LeafCaptures.ze1Spaced))
+        store.mergeGroup61(hxPct: 96.5, sohPct: 91.2)
+        store.beginPoll()
+        store.ingest(result: .success(LeafCaptures.ze1Spaced))
+        XCTAssertEqual(store.battery?.hxPct, 96.5)
+        XCTAssertEqual(store.battery?.sohPct, 91.2)
+        XCTAssertEqual(store.battery?.packVoltageV, 381.73)
     }
 
     func testScanAllNeverAutoConnects() {

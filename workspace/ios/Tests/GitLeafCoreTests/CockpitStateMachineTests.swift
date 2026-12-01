@@ -48,7 +48,7 @@ final class CockpitStateMachineTests: XCTestCase {
             tempAvgC: 22, tempMinC: 20, tempMaxC: 24,
             flPsi: 38, frPsi: 38, rlPsi: 37, rrPsi: 37, rangeKm: 100
         )
-        for state in CockpitConnectionState.allCases where state != .demo {
+        for state in CockpitConnectionState.allCases where state != .demo && state != .live {
             let text = CockpitDisplay.readout(state: state, readings: demoSeed).renderedLines.joined(separator: "\n")
             for literal in forbidden {
                 XCTAssertFalse(text.contains(literal), "\(state) rendered \(literal)")
@@ -87,13 +87,5 @@ final class CockpitStateMachineTests: XCTestCase {
         for literal in ["76.5", "77.7", "343", "26.58", "4.61", "368.4", "12.5", "89.4", "84.2", "99.3", "162", "Low Tire", "RR"] {
             XCTAssertFalse(text.contains(literal), text)
         }
-        let liveText = CockpitDisplay.readout(state: .live, readings: CockpitReadings(
-            realSocPct: snap.0.realSocPct, dashSocPct: snap.0.dashSocPct, gids: snap.0.gids,
-            remainingKwh: snap.0.remainingKwh, powerKw: snap.0.powerKw, packVoltageV: snap.0.packVoltageV,
-            packCurrentA: snap.0.packCurrentA, sohPct: snap.0.sohPct, hxPct: snap.0.hxPct, ahr: snap.0.ahr,
-            tempAvgC: snap.2.avgC, rrPsi: snap.3.rrPsi, rangeKm: 162
-        )).renderedLines.joined(separator: "\n")
-        XCTAssertFalse(liveText.contains("76.5"))
-        XCTAssertFalse(liveText.contains("Low Tire"))
     }
 }

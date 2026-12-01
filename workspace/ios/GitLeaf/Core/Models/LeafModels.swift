@@ -191,7 +191,7 @@ public enum AdapterCatalog {
     }
 }
 
-public struct LeafBatterySummary: Sendable {
+public struct LeafBatterySummary: Sendable, Equatable {
     public let packVoltageV: Double
     public let packCurrentA: Double
     public let powerKw: Double
@@ -235,7 +235,7 @@ public struct LeafBatterySummary: Sendable {
     }
 }
 
-public struct LeafCellPack: Sendable {
+public struct LeafCellPack: Sendable, Equatable {
     public let voltagesMv: [Int]
     public let minMv: Int
     public let maxMv: Int
@@ -245,7 +245,7 @@ public struct LeafCellPack: Sendable {
     public let shuntActive: [Bool]
 }
 
-public struct LeafThermistors: Sendable {
+public struct LeafThermistors: Sendable, Equatable {
     public let tempsC: [Double]
     public let minC: Double
     public let maxC: Double
@@ -253,7 +253,7 @@ public struct LeafThermistors: Sendable {
     public let heaterActive: Bool
 }
 
-public struct LeafTPMS: Sendable {
+public struct LeafTPMS: Sendable, Equatable {
     public let flPsi: Double
     public let frPsi: Double
     public let rlPsi: Double
@@ -266,7 +266,7 @@ public struct LeafTPMS: Sendable {
     }
 }
 
-public struct LeafVCMState: Sendable {
+public struct LeafVCMState: Sendable, Equatable {
     public let speedKmh: Double
     public let gear: String
     public let ambientTempC: Double
@@ -274,7 +274,7 @@ public struct LeafVCMState: Sendable {
     public let climateKw: Double
 }
 
-public struct DTCEntry: Identifiable, Sendable {
+public struct DTCEntry: Identifiable, Sendable, Equatable {
     public var id: String { "\(ecu)-\(code)" }
     public let ecu: String
     public let code: String

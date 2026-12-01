@@ -67,16 +67,16 @@ public struct TripRecord: Identifiable, Codable, Sendable {
     public let distanceKm: Double
     public let startSocPct: Double
     public let endSocPct: Double
-    public let energyUsedKwh: Double
-    public let regenKwh: Double
+    public let energyUsedKwh: Double?
+    public let regenKwh: Double?
     public let ambientTempC: Double
     /// True when distance came from the kWh fallback rather than an odometer delta.
     public let distanceIsEstimated: Bool
     /// False for demo trips. Those trips stay in memory and are not written to the shared store.
     public let fromLiveAdapter: Bool
 
-    public var whPerKm: Double {
-        guard distanceKm > 0.05 else { return 0 }
+    public var whPerKm: Double? {
+        guard let energyUsedKwh, distanceKm > 0.05 else { return nil }
         return ((energyUsedKwh * 1000.0) / distanceKm).rounded()
     }
 
@@ -87,8 +87,8 @@ public struct TripRecord: Identifiable, Codable, Sendable {
         distanceKm: Double,
         startSocPct: Double,
         endSocPct: Double,
-        energyUsedKwh: Double,
-        regenKwh: Double,
+        energyUsedKwh: Double?,
+        regenKwh: Double?,
         ambientTempC: Double,
         distanceIsEstimated: Bool = false,
         fromLiveAdapter: Bool = true
@@ -119,8 +119,8 @@ public struct TripRecord: Identifiable, Codable, Sendable {
         distanceKm = try container.decode(Double.self, forKey: .distanceKm)
         startSocPct = try container.decode(Double.self, forKey: .startSocPct)
         endSocPct = try container.decode(Double.self, forKey: .endSocPct)
-        energyUsedKwh = try container.decode(Double.self, forKey: .energyUsedKwh)
-        regenKwh = try container.decode(Double.self, forKey: .regenKwh)
+        energyUsedKwh = try container.decodeIfPresent(Double.self, forKey: .energyUsedKwh)
+        regenKwh = try container.decodeIfPresent(Double.self, forKey: .regenKwh)
         ambientTempC = try container.decode(Double.self, forKey: .ambientTempC)
         distanceIsEstimated = try container.decodeIfPresent(Bool.self, forKey: .distanceIsEstimated) ?? false
         fromLiveAdapter = try container.decodeIfPresent(Bool.self, forKey: .fromLiveAdapter) ?? true
@@ -203,20 +203,23 @@ public enum TripMetrics {
 public enum TelemetryExporter {
     public static func tripsToCSV(_ trips: [TripRecord]) -> String {
         let iso = ISO8601DateFormatter()
+        func num(_ value: Double?, _ format: String) -> String {
+            guard let value else { return "" }
+            return String(format: format, value)
+        }
         var lines = ["started_at,ended_at,distance_km,start_soc_pct,end_soc_pct,energy_used_kwh,regen_kwh,wh_per_km,ambient_temp_c"]
         for t in trips {
             lines.append(
-                "\(iso.string(from: t.startedAt)),\(iso.string(from: t.endedAt)),\(String(format: "%.2f", t.distanceKm)),\(String(format: "%.1f", t.startSocPct)),\(String(format: "%.1f", t.endSocPct)),\(String(format: "%.3f", t.energyUsedKwh)),\(String(format: "%.3f", t.regenKwh)),\(String(format: "%.0f", t.whPerKm)),\(String(format: "%.1f", t.ambientTempC))"
+                "\(iso.string(from: t.startedAt)),\(iso.string(from: t.endedAt)),\(String(format: "%.2f", t.distanceKm)),\(String(format: "%.1f", t.startSocPct)),\(String(format: "%.1f", t.endSocPct)),\(num(t.energyUsedKwh, "%.3f")),\(num(t.regenKwh, "%.3f")),\(num(t.whPerKm, "%.0f")),\(String(format: "%.1f", t.ambientTempC))"
             )
         }
         return lines.joined(separator: "\n")
     }
 
     public static func abrpJSON(battery: LeafBatterySummary, temps: LeafThermistors, vcm: LeafVCMState) -> String {
-        let payload: [String: Any] = [
+        var payload: [String: Any] = [
             "utc": Int(Date().timeIntervalSince1970),
             "soc": battery.realSocPct,
-            "soh": battery.sohPct ?? 0,
             "power": battery.powerKw,
             "speed": vcm.speedKmh,
             "is_charging": battery.powerKw < -1.0 && vcm.gear.uppercased() == "P",
@@ -224,6 +227,9 @@ public enum TelemetryExporter {
             "ext_temp": vcm.ambientTempC,
             "odometer": vcm.odometerKm
         ]
+        if let soh = battery.sohPct {
+            payload["soh"] = soh
+        }
         guard let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys]),
               let str = String(data: data, encoding: .utf8) else {
             return "{}"

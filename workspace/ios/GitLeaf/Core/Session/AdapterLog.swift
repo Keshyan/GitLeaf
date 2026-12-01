@@ -30,8 +30,11 @@ public struct AdapterLog: Equatable, Sendable {
         var time: Date
         var kind: AdapterLogKind
         var text: String
+        var line: String
         var bytes: Int
     }
+
+    public private(set) var entryCount = 0
 
     private var preamble: [Stored] = []
     private var ring: [Stored] = []
@@ -52,19 +55,22 @@ public struct AdapterLog: Equatable, Sendable {
             .replacingOccurrences(of: "\n", with: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let previous = collectingPreamble ? lastPreambleTime : lastRingTime
-        let line = Self.format(time: now, previous: previous, kind: kind, text: flat)
-        let stored = Stored(time: now, kind: kind, text: flat, bytes: line.utf8.count + 1)
+        let redacted = LogRedactor().redact(flat)
+        let line = Self.format(time: now, previous: previous, kind: kind, text: redacted)
+        let stored = Stored(time: now, kind: kind, text: flat, line: line, bytes: line.utf8.count + 1)
         if collectingPreamble {
             preamble.append(stored)
             lastPreambleTime = now
             if preamble.count > Self.maxPreambleLines {
                 preamble.removeFirst(preamble.count - Self.maxPreambleLines)
             }
+            entryCount = preamble.count + ring.count
         } else {
             ring.append(stored)
             ringBytes += stored.bytes
             lastRingTime = now
             trimRing()
+            entryCount = preamble.count + ring.count
         }
     }
 
@@ -78,18 +84,20 @@ public struct AdapterLog: Equatable, Sendable {
     }
 
     public func rendered(redactor: LogRedactor = LogRedactor()) -> String {
-        var lines: [String] = []
-        var previous: Date?
-        for entry in preamble + ring {
-            lines.append(Self.format(time: entry.time, previous: previous, kind: entry.kind, text: redactor.redact(entry.text)))
-            previous = entry.time
-        }
-        return lines.joined(separator: "\n")
+        applyName((preamble + ring).map(\.line).joined(separator: "\n"), redactor: redactor)
     }
 
+    /// Last `count` stored lines only. It does not format or scan the earlier log.
     public func tail(_ count: Int, redactor: LogRedactor = LogRedactor()) -> String {
-        let all = rendered(redactor: redactor).split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        return all.suffix(count).joined(separator: "\n")
+        let lines = (preamble + ring).suffix(count).map(\.line)
+        return applyName(lines.joined(separator: "\n"), redactor: redactor)
+    }
+
+    private func applyName(_ text: String, redactor: LogRedactor) -> String {
+        guard redactor.redactAdapterName else { return text }
+        let name = redactor.adapterName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard name.count >= 3 else { return text }
+        return text.replacingOccurrences(of: name, with: "[NAME]")
     }
 
     private mutating func trimRing() {

@@ -51,21 +51,6 @@ public enum DemoFingerprint {
             && (battery.hxPct == nil || battery.hxPct == DemoLeafSnapshot.hxPct)
             && battery.ahr == DemoLeafSnapshot.ahr
     }
-
-    public static func matches(_ readings: CockpitReadings) -> Bool {
-        let gids = DemoLeafSnapshot.gids(maxGids: 502)
-        let kwh = DemoLeafSnapshot.remainingKwh(gids: gids, whPerGid: 77.5)
-        return readings.realSocPct == DemoLeafSnapshot.realSocPct
-            && readings.dashSocPct == DemoLeafSnapshot.dashSocPct
-            && readings.gids == gids
-            && readings.remainingKwh == kwh
-            && readings.powerKw == DemoLeafSnapshot.powerKw
-            && readings.packVoltageV == DemoLeafSnapshot.packVoltageV
-            && readings.packCurrentA == DemoLeafSnapshot.packCurrentA
-            && readings.sohPct == DemoLeafSnapshot.sohPct
-            && readings.hxPct == DemoLeafSnapshot.hxPct
-            && readings.ahr == DemoLeafSnapshot.ahr
-    }
 }
 
 /// Built-in deterministic Virtual Nissan Leaf simulator so users can explore GitLeaf offline.
