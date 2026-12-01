@@ -1123,10 +1123,10 @@ public final class GitLeafViewModel: ObservableObject {
 
         if await selectECU(transport, header: "79B") {
             if let rawG1 = await queryISO(transport, "21 01") {
-                store.ingest(.success(rawG1))
+                store.ingest(result: .success(rawG1))
                 if store.battery != nil { sawLive = true }
             } else {
-                store.ingest(.failure(OBDTransportError.timeout))
+                store.ingest(result: .failure(OBDTransportError.timeout))
             }
 
             if (selectedGeneration == .ze1_40 || selectedGeneration == .ze1_62),
@@ -1184,7 +1184,7 @@ public final class GitLeafViewModel: ObservableObject {
            let rawTPMS = await queryISO(transport, "21 0E"),
            let tpmsBytes = try? assembler.assemble(rawELMResponse: rawTPMS, expectedRxID: 0x765),
            let parsedTpms = LeafCANParser.decodeTPMS(tpmsBytes) {
-            store.ingest(.success(rawTPMS))
+            store.ingest(result: .success(rawTPMS))
             sawLive = true
         }
 
