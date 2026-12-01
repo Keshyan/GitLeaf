@@ -34,6 +34,40 @@ public enum DemoLeafSnapshot {
     }
 }
 
+/// The screenshot fingerprint. A connected session must not present these figures as live car data.
+public enum DemoFingerprint {
+    public static func matches(_ battery: LeafBatterySummary?) -> Bool {
+        guard let battery else { return false }
+        let gids = DemoLeafSnapshot.gids(maxGids: 502)
+        let kwh = DemoLeafSnapshot.remainingKwh(gids: gids, whPerGid: 77.5)
+        return battery.realSocPct == DemoLeafSnapshot.realSocPct
+            && battery.dashSocPct == DemoLeafSnapshot.dashSocPct
+            && battery.gids == gids
+            && battery.remainingKwh == kwh
+            && battery.powerKw == DemoLeafSnapshot.powerKw
+            && battery.packVoltageV == DemoLeafSnapshot.packVoltageV
+            && battery.packCurrentA == DemoLeafSnapshot.packCurrentA
+            && battery.sohPct == DemoLeafSnapshot.sohPct
+            && battery.hxPct == DemoLeafSnapshot.hxPct
+            && battery.ahr == DemoLeafSnapshot.ahr
+    }
+
+    public static func matches(_ readings: CockpitReadings) -> Bool {
+        let gids = DemoLeafSnapshot.gids(maxGids: 502)
+        let kwh = DemoLeafSnapshot.remainingKwh(gids: gids, whPerGid: 77.5)
+        return readings.realSocPct == DemoLeafSnapshot.realSocPct
+            && readings.dashSocPct == DemoLeafSnapshot.dashSocPct
+            && readings.gids == gids
+            && readings.remainingKwh == kwh
+            && readings.powerKw == DemoLeafSnapshot.powerKw
+            && readings.packVoltageV == DemoLeafSnapshot.packVoltageV
+            && readings.packCurrentA == DemoLeafSnapshot.packCurrentA
+            && readings.sohPct == DemoLeafSnapshot.sohPct
+            && readings.hxPct == DemoLeafSnapshot.hxPct
+            && readings.ahr == DemoLeafSnapshot.ahr
+    }
+}
+
 /// Built-in deterministic Virtual Nissan Leaf simulator so users can explore GitLeaf offline.
 public final class VirtualLeafTransport: OBDTransport {
     public let name = "Virtual Leaf ZE1 (40 kWh)"

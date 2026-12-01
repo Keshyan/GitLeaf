@@ -90,6 +90,11 @@ struct CockpitView: View {
                 .padding()
             }
             .navigationTitle("GitLeaf Cockpit")
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Log") { vm.showLog = true }
+                }
+            }
             .sheet(isPresented: $vm.showLog) {
                 AdapterLogView()
                     .environmentObject(vm)

@@ -1092,7 +1092,7 @@ public final class GitLeafViewModel: ObservableObject {
             let waveKw = DemoLeafSnapshot.wavePowerKw(tick: demoTick)
             let base = snap.0
             guard let current = activeTransport, current === transport, !isRealAdapterConnected else { return }
-            self.battery = LeafBatterySummary(
+            let waved = LeafBatterySummary(
                 packVoltageV: base.packVoltageV,
                 packCurrentA: DemoLeafSnapshot.currentAmps(powerKw: waveKw, packVoltageV: base.packVoltageV),
                 powerKw: waveKw,
@@ -1106,14 +1106,9 @@ public final class GitLeafViewModel: ObservableObject {
                 qcCount: base.qcCount,
                 l1L2Count: base.l1L2Count
             )
-            self.cells = snap.1
-            self.temps = snap.2
-            self.tpms = snap.3
-            self.vcm = snap.4
-            self.dtcs = snap.5
+            store.replaceDemo(battery: waved, cells: snap.1, temps: snap.2, tpms: snap.3, vcm: snap.4, dtcs: snap.5)
             self.latencyMs = DemoLeafSnapshot.latencyMs(tick: demoTick)
-            self.hasLiveBattery = false
-            self.hasLiveOdometer = false
+            syncStore()
             return
         }
 

@@ -113,6 +113,15 @@ struct AdapterGarageView: View {
                 }
             }
             .navigationTitle("Adapter & Garage")
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Log") { vm.showLog = true }
+                }
+            }
+            .sheet(isPresented: $vm.showLog) {
+                AdapterLogView()
+                    .environmentObject(vm)
+            }
         }
     }
 }

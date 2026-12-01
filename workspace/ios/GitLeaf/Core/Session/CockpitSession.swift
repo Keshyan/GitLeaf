@@ -27,6 +27,8 @@ public enum CockpitStateMachine {
         public var now: Date
         public var sawNoData: Bool
         public var sawParseError: Bool
+        /// True when the values still in memory are the built-in demo snapshot.
+        public var readingsMatchDemoSeed: Bool
 
         public enum Link: Equatable, Sendable {
             case idle
@@ -45,7 +47,8 @@ public enum CockpitStateMachine {
             lastDecodeAt: Date? = nil,
             now: Date = Date(),
             sawNoData: Bool = false,
-            sawParseError: Bool = false
+            sawParseError: Bool = false,
+            readingsMatchDemoSeed: Bool = false
         ) {
             self.demoEnabled = demoEnabled
             self.link = link
@@ -55,6 +58,7 @@ public enum CockpitStateMachine {
             self.now = now
             self.sawNoData = sawNoData
             self.sawParseError = sawParseError
+            self.readingsMatchDemoSeed = readingsMatchDemoSeed
         }
     }
 
@@ -74,13 +78,14 @@ public enum CockpitStateMachine {
         case .ready:
             break
         }
-        if let last = input.lastDecodeAt {
+        let freshBattery = input.hasDecodedSample && !input.readingsMatchDemoSeed
+        if let last = input.lastDecodeAt, freshBattery {
             let age = input.now.timeIntervalSince(last)
             if input.consecutiveFailures >= staleFailureCount || age >= staleInterval {
                 return .stale
             }
         }
-        if input.hasDecodedSample { return .live }
+        if freshBattery { return .live }
         if input.sawParseError { return .parseError }
         if input.sawNoData { return .waitingForData }
         if input.consecutiveFailures > 0 { return .noResponse }
@@ -190,7 +195,8 @@ public enum CockpitDisplay {
 
     public static func readout(state: CockpitConnectionState, readings: CockpitReadings) -> CockpitReadout {
         let caption = stateText(state)
-        let show = state == .live || state == .demo
+        let seeded = state != .demo && DemoFingerprint.matches(readings)
+        let show = (state == .live || state == .demo) && !seeded
         if !show {
             let dash = "—"
             return CockpitReadout(
@@ -337,6 +343,8 @@ public final class TelemetryStore {
     public var selectedAdapterID: String?
     public private(set) var lastATI: String = ""
     public private(set) var lastAT1: String = ""
+    /// Set only by a group-1 battery decode that is not the demo snapshot.
+    private var hasFreshBatteryDecode = false
 
     public init(savedAdapterID: String? = nil) {
         selectedAdapterID = AdapterSelectionStore.initialID(saved: savedAdapterID)
@@ -440,45 +448,33 @@ public final class TelemetryStore {
             sawNoData = false
             sawParseError = true
         case .battery(let summary):
-            battery = summary
-            consecutiveFailures = 0
-            lastDecodeAt = now
-            sawNoData = false
-            sawParseError = false
-            link = .ready
+            acceptBattery(summary, now: now)
+            return
         case .tpms(let pressures):
             tpms = pressures
-            consecutiveFailures = 0
-            lastDecodeAt = now
-            sawNoData = false
-            sawParseError = false
-            link = .ready
         }
         recompute(now: now)
     }
 
     public func updateBattery(_ summary: LeafBatterySummary, now: Date = Date()) {
         guard !demoEnabled else { return }
-        battery = summary
-        noteDecode(now)
+        guard hasFreshBatteryDecode else { return }
+        acceptBattery(summary, now: now)
     }
 
     public func applyCells(_ pack: LeafCellPack, now: Date = Date()) {
         guard !demoEnabled else { return }
         cells = pack
-        noteDecode(now)
     }
 
     public func applyTemps(_ value: LeafThermistors, now: Date = Date()) {
         guard !demoEnabled else { return }
         temps = value
-        noteDecode(now)
     }
 
     public func applyVCM(_ value: LeafVCMState, now: Date = Date()) {
         guard !demoEnabled else { return }
         vcm = value
-        noteDecode(now)
     }
 
     public func replaceDemo(
@@ -505,7 +501,6 @@ public final class TelemetryStore {
     public func applyDTCs(_ value: [DTCEntry], now: Date = Date()) {
         guard !demoEnabled else { return }
         dtcs = value
-        noteDecode(now)
     }
 
     public func readings(generation: LeafGeneration) -> CockpitReadings {
@@ -538,7 +533,15 @@ public final class TelemetryStore {
 
     public var showsNumericValues: Bool { state == .live || state == .demo }
 
-    private func noteDecode(_ now: Date) {
+    private func acceptBattery(_ summary: LeafBatterySummary, now: Date) {
+        guard !DemoFingerprint.matches(summary) else {
+            sawParseError = true
+            sawNoData = false
+            recompute(now: now)
+            return
+        }
+        battery = summary
+        hasFreshBatteryDecode = true
         consecutiveFailures = 0
         lastDecodeAt = now
         sawNoData = false
@@ -554,18 +557,20 @@ public final class TelemetryStore {
         tpms = nil
         vcm = nil
         dtcs = []
+        hasFreshBatteryDecode = false
     }
 
     private func recompute(now: Date = Date()) {
         state = CockpitStateMachine.state(for: CockpitStateMachine.Input(
             demoEnabled: demoEnabled,
             link: link,
-            hasDecodedSample: lastDecodeAt != nil,
+            hasDecodedSample: hasFreshBatteryDecode,
             consecutiveFailures: consecutiveFailures,
             lastDecodeAt: lastDecodeAt,
             now: now,
             sawNoData: sawNoData,
-            sawParseError: sawParseError
+            sawParseError: sawParseError,
+            readingsMatchDemoSeed: DemoFingerprint.matches(battery)
         ))
     }
 }

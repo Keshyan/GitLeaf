@@ -209,6 +209,15 @@ struct DiagnosticsServiceView: View {
                 }
             }
             .navigationTitle("Diagnostics & Service")
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Log") { vm.showLog = true }
+                }
+            }
+            .sheet(isPresented: $vm.showLog) {
+                AdapterLogView()
+                    .environmentObject(vm)
+            }
             .confirmationDialog(
                 "Confirm ECU Service Command",
                 isPresented: Binding(get: { pendingCommand != nil }, set: { if !$0 { pendingCommand = nil } }),
