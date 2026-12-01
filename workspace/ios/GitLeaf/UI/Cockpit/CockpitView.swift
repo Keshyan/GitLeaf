@@ -6,6 +6,7 @@ import UIKit
 struct CockpitView: View {
     @EnvironmentObject var vm: GitLeafViewModel
     @State private var markText = ""
+    @State private var confirmDisconnect = false
 
     var body: some View {
         NavigationStack {
@@ -34,13 +35,6 @@ struct CockpitView: View {
                             .padding(.vertical, 3)
                             .background(badgeColor.opacity(0.2), in: Capsule())
                             .foregroundStyle(badgeColor)
-                        if !vm.isConnected {
-                            Button("Demo") {
-                                Task { await vm.connectDemo() }
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.mini)
-                        }
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
@@ -104,12 +98,29 @@ struct CockpitView: View {
                         .buttonStyle(.bordered)
                     }
                     HStack {
-                        Button("Connect") { Task { await vm.connectSelectedAdapter() } }
-                            .buttonStyle(.borderedProminent)
-                            .disabled(vm.demoEnabled)
+                        if let action = CockpitPrimaryAction.resolve(state: vm.cockpitState, demo: vm.demoEnabled) {
+                            switch action {
+                            case .connect:
+                                Button("Connect") { Task { await vm.connectSelectedAdapter() } }
+                                    .buttonStyle(.borderedProminent)
+                            case .disconnect:
+                                Button("Disconnect") {
+                                    if vm.isRecordingTrip {
+                                        confirmDisconnect = true
+                                    } else {
+                                        vm.disconnect()
+                                    }
+                                }
+                                .buttonStyle(.borderedProminent)
+                            }
+                        }
                         Button("Log") { vm.showLog = true }
                             .buttonStyle(.bordered)
                         Spacer()
+                    }
+                    .confirmationDialog("Disconnect and close the trip?", isPresented: $confirmDisconnect, titleVisibility: .visible) {
+                        Button("Disconnect", role: .destructive) { vm.disconnect() }
+                        Button("Cancel", role: .cancel) {}
                     }
                     MarkEventBar(text: $markText)
                     Text(vm.readout.tireLine)
