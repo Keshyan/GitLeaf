@@ -128,8 +128,12 @@ public final class BLEOBDTransport: NSObject, OBDTransport, CBCentralManagerDele
     private var ignoreNextDisconnect = false
     private var preferredID: UUID?
 
+    public func connect() async throws {
+        try await open(scanAll: scanAllDevices, preferredID: preferredID)
+    }
+
     /// Filtered scan, then a separate 45 s window for the widened scan and the user's pick.
-    public func connect(scanAll: Bool = false, preferredID: UUID? = nil) async throws {
+    public func open(scanAll: Bool, preferredID: UUID?) async throws {
         let scanWindow: TimeInterval = 45
         let budget = (scanAll ? scanWindow : OBDTiming.filteredScanSeconds + scanWindow)
             + OBDTiming.bleConnectSeconds
@@ -1121,7 +1125,7 @@ public final class GitLeafViewModel: ObservableObject {
             store.beginConnect()
             syncStore()
             appendTrace("EVT", "Connecting BLE \(selectedAdapter?.displayName ?? "adapter")")
-            try await ble.connect(scanAll: scanAll, preferredID: preferredID)
+            try await ble.open(scanAll: scanAll, preferredID: preferredID)
             activeTransport = ble
             isConnected = true
             store.beginInitialize()
