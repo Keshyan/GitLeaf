@@ -284,11 +284,11 @@ public struct DTCEntry: Identifiable, Sendable, Equatable {
 }
 
 public enum ServiceCommandType: String, CaseIterable, Identifiable, Sendable {
-    case clearDTCs
-    case toggleVSP
-    case setAutoDoorLock
-    case setHeadlightDelay
-    case registerTPMS
+    case clearDTCs = "dtcClear"
+    case toggleVSP = "vspToggle"
+    case setAutoDoorLock = "doorLock"
+    case setHeadlightDelay = "lampDelay"
+    case registerTPMS = "tpmsRegister"
 
     public var id: String { rawValue }
 
