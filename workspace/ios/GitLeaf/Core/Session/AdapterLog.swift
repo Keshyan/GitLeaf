@@ -22,9 +22,10 @@ public struct AdapterLogEntry: Equatable, Sendable {
 
 /// Ring buffer of adapter traffic. BLE and setup lines stay in a preamble the poll ring cannot evict.
 public struct AdapterLog: Equatable, Sendable {
-    public static let maxLines = 500
-    public static let maxBytes = 64 * 1024
+    public static let maxLines = 5_000
+    public static let maxBytes = 512 * 1024
     public static let maxPreambleLines = 200
+    public static let maxMarks = 200
 
     private struct Stored: Equatable, Sendable {
         var time: Date
@@ -40,6 +41,7 @@ public struct AdapterLog: Equatable, Sendable {
 
     private var preamble: [Stored] = []
     private var ring: [Stored] = []
+    public private(set) var marks: [String] = []
     private var ringBytes = 0
     private var lastPreambleTime: Date?
     private var lastRingTime: Date?
@@ -75,6 +77,15 @@ public struct AdapterLog: Equatable, Sendable {
             trimRing()
             entryCount = preamble.count + ring.count
         }
+    }
+
+    public mutating func addMark(_ text: String, now: Date = Date()) {
+        let line = "MARK: \(text)"
+        marks.append(line)
+        if marks.count > Self.maxMarks {
+            marks.removeFirst(marks.count - Self.maxMarks)
+        }
+        append(kind: .evt, text: line, now: now)
     }
 
     public mutating func finishPreamble() {
@@ -181,7 +192,7 @@ public enum AdapterLogExport {
     public static func fileName(date: Date, version: String, commit: String) -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        formatter.dateFormat = "yyyyMMdd-HHmmssSSS"
         return "gitleaf-log-\(formatter.string(from: date))-v\(version)-\(commit).txt"
     }
 
@@ -195,10 +206,11 @@ public enum AdapterLogExport {
         generation: String,
         ati: String,
         at1: String,
-        capturedAt: Date
+        capturedAt: Date,
+        events: [String] = []
     ) -> String {
         let stamp = captureStamp(capturedAt)
-        return """
+        var text = """
         GitLeaf \(info.display)
         iOS \(iosVersion)
         Device \(deviceModel)
@@ -209,7 +221,12 @@ public enum AdapterLogExport {
         ATI \(ati.isEmpty ? "—" : ati)
         AT@1 \(at1.isEmpty ? "—" : at1)
         Captured \(stamp)
+        ATRV = OBD-port voltage as measured by the adapter
         """
+        if !events.isEmpty {
+            text += "\nEVENTS\n" + events.joined(separator: "\n")
+        }
+        return text
     }
 
     public static func document(header: String, body: String) -> String {

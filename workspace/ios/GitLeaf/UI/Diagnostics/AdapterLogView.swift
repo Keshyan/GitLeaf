@@ -3,12 +3,48 @@ import SwiftUI
 import UIKit
 #endif
 
+struct ShareFile: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
+struct MarkEventBar: View {
+    @EnvironmentObject var vm: GitLeafViewModel
+    @Binding var text: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack {
+                    ForEach(LogMark.chips, id: \.self) { chip in
+                        Button(chip) { vm.markEvent(chip) }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                    }
+                }
+            }
+            HStack {
+                TextField("Mark event", text: $text)
+                    .textFieldStyle(.roundedBorder)
+                Button("Mark") {
+                    vm.markEvent(text)
+                    text = ""
+                }
+                .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(8)
+        .background(.ultraThinMaterial)
+    }
+}
+
 struct AdapterLogView: View {
     @EnvironmentObject var vm: GitLeafViewModel
     @Environment(\.dismiss) private var dismiss
     @State private var screenshotMode = false
     @State private var redactAdapterName = false
-    @State private var exportURL: URL?
+    @State private var markText = ""
+    @State private var shareFile: ShareFile?
 
     var body: some View {
         NavigationStack {
@@ -46,9 +82,8 @@ struct AdapterLogView: View {
                     }
                     ToolbarItemGroup(placement: .primaryAction) {
                         Button("Copy") { copy() }
-                        Button("Share") { exportURL = vm.exportLogURL(redactAdapterName: redactAdapterName) }
-                        if let exportURL {
-                            ShareLink(item: exportURL) { Text("Send file") }
+                        Button("Share") {
+                            shareFile = ShareFile(url: vm.exportLogURL(redactAdapterName: redactAdapterName))
                         }
                         Button("Clear") { vm.clearAdapterLog() }
                     }
@@ -58,7 +93,15 @@ struct AdapterLogView: View {
                     }
                 }
             }
-            .onChange(of: redactAdapterName) { _, _ in exportURL = nil }
+            .safeAreaInset(edge: .bottom) {
+                if !screenshotMode {
+                    MarkEventBar(text: $markText)
+                }
+            }
+            .sheet(item: $shareFile) { file in
+                ShareLink(item: file.url) { Text("Send file") }
+                    .padding()
+            }
         }
     }
 
@@ -85,7 +128,7 @@ struct AdapterLogView: View {
         if screenshotMode {
             return vm.adapterLog.tail(35, redactor: redactor)
         }
-        return vm.adapterLog.rendered(redactor: redactor)
+        return vm.adapterLog.tail(300, redactor: redactor)
     }
 
     private func copy() {

@@ -862,7 +862,7 @@ public final class GitLeafViewModel: ObservableObject {
     @Published public var cockpitState: CockpitConnectionState = .idle
     @Published public var demoEnabled = false
 
-    public var rawLogText: String { adapterLog.rendered() }
+    public var rawLogText: String { adapterLog.tail(300) }
 
     public func clearAdapterLog() {
         adapterLog = AdapterLog()
@@ -882,7 +882,8 @@ public final class GitLeafViewModel: ObservableObject {
             generation: selectedGeneration.displayName,
             ati: store.lastATI,
             at1: store.lastAT1,
-            capturedAt: Date()
+            capturedAt: Date(),
+            events: adapterLog.marks
         )
         let body = adapterLog.rendered(redactor: redactor)
         let name = AdapterLogExport.fileName(date: Date(), version: info.marketingVersion, commit: info.gitCommit)
@@ -929,6 +930,11 @@ public final class GitLeafViewModel: ObservableObject {
     private var activeTripStartedInDemo = false
     private var hasLiveBattery = false
     private var pollTail: Task<Void, Never>?
+    private var pollCommands = 0
+    private var pollTimeouts = 0
+    private var lastATRV: Date?
+    private var lastLogUI = Date.distantPast
+    private var logFlush: Task<Void, Never>?
 
     private let simulator = VirtualLeafTransport()
     private let store = TelemetryStore(savedAdapterID: UserDefaults.standard.string(forKey: AdapterSelectionStore.defaultsKey))
@@ -954,6 +960,14 @@ public final class GitLeafViewModel: ObservableObject {
         syncStore()
         loadPersistedHistory()
         appendTrace("EVT", "App start \(AppBuildInfo.current.logHeader)")
+        #if canImport(UIKit)
+        NotificationCenter.default.addObserver(forName: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.appendTrace("EVT", "SCREEN locked") }
+        }
+        NotificationCenter.default.addObserver(forName: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.appendTrace("EVT", "SCREEN unlocked") }
+        }
+        #endif
         Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
@@ -979,6 +993,13 @@ public final class GitLeafViewModel: ObservableObject {
         publish(store.dtcs, to: \.dtcs)
         publish(store.dtcRead, to: \.dtcRead)
         hasLiveBattery = CockpitStateMachine.countsAsLive(store.state)
+        #if canImport(UIKit)
+        UIApplication.shared.isIdleTimerDisabled = IdleTimerPolicy.shouldDisable(store.state)
+        #endif
+    }
+
+    public func noteScenePhase(_ name: String) {
+        appendTrace("EVT", SceneLog.line(for: name))
     }
 
     private func publish<T: Equatable>(_ value: T, to keyPath: ReferenceWritableKeyPath<GitLeafViewModel, T>) {
@@ -1386,6 +1407,8 @@ public final class GitLeafViewModel: ObservableObject {
         }
 
         let start = Date()
+        pollCommands = 0
+        pollTimeouts = 0
         lastPollFailed = false
         var sawLive = false
         store.beginPoll()
@@ -1465,25 +1488,46 @@ public final class GitLeafViewModel: ObservableObject {
         if sawLive {
             self.latencyMs = max(1, Int(Date().timeIntervalSince(start) * 1000))
         }
+        await readATRV(on: transport)
+        let elapsed = Int(Date().timeIntervalSince(start) * 1000)
+        appendTrace("EVT", PollTimingLog.cycle(milliseconds: elapsed, commands: pollCommands, timeouts: pollTimeouts))
         syncStore()
+    }
+
+    private func readATRV(on transport: OBDTransport) async {
+        let now = Date()
+        guard ATRVSchedule.isDue(lastAt: lastATRV, now: now) else { return }
+        lastATRV = now
+        let ble = transport as? BLEOBDTransport
+        let previous = ble?.commandTimeout
+        ble?.commandTimeout = 2
+        defer { if let previous { ble?.commandTimeout = previous } }
+        guard let reply = await tryCommand(transport, "ATRV", recordTimeout: false),
+              let line = ATRVSchedule.logLine(reply: reply) else { return }
+        appendTrace("EVT", line)
     }
 
     private var lastPollFailed = false
 
-    private func sendLogged(_ transport: OBDTransport, _ command: String) async throws -> String {
+    private func sendLogged(_ transport: OBDTransport, _ command: String, recordTimeout: Bool = true) async throws -> String {
+        pollCommands += 1
+        let started = Date()
         appendTrace("TX", command)
         do {
             let response = try await transport.sendCommand(command)
             appendRXLines(response)
+            let milliseconds = Int(Date().timeIntervalSince(started) * 1000)
+            appendTrace("EVT", PollTimingLog.command(name: command, milliseconds: milliseconds))
             return response
         } catch {
+            if recordTimeout { pollTimeouts += 1 }
             appendTrace("RX", "ERROR \(error.localizedDescription)")
             throw error
         }
     }
 
-    private func tryCommand(_ transport: OBDTransport, _ command: String) async -> String? {
-        try? await sendLogged(transport, command)
+    private func tryCommand(_ transport: OBDTransport, _ command: String, recordTimeout: Bool = true) async -> String? {
+        try? await sendLogged(transport, command, recordTimeout: recordTimeout)
     }
 
     private func query(_ transport: OBDTransport, _ command: String) async -> String? {
@@ -1518,10 +1562,33 @@ public final class GitLeafViewModel: ObservableObject {
         syncStore()
     }
 
+    func markEvent(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        adapterLog.addMark(trimmed)
+        noteLogAppended()
+    }
+
     private func appendTrace(_ direction: String, _ text: String) {
         let kind = AdapterLogKind(rawValue: direction) ?? .evt
         adapterLog.append(kind: kind, text: text, now: Date())
-        logEntryCount = adapterLog.appendSerial
+        noteLogAppended()
+    }
+
+    /// The buffer keeps every line. The published count updates at most twice a second.
+    private func noteLogAppended() {
+        let now = Date()
+        if now.timeIntervalSince(lastLogUI) >= 0.5 {
+            logEntryCount = adapterLog.appendSerial
+            lastLogUI = now
+        }
+        logFlush?.cancel()
+        logFlush = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            guard !Task.isCancelled else { return }
+            self.logEntryCount = self.adapterLog.appendSerial
+            self.lastLogUI = Date()
+        }
     }
 
     private func appendRXLines(_ text: String) {

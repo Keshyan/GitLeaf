@@ -5,6 +5,7 @@ import UIKit
 
 struct CockpitView: View {
     @EnvironmentObject var vm: GitLeafViewModel
+    @State private var markText = ""
 
     var body: some View {
         NavigationStack {
@@ -110,6 +111,7 @@ struct CockpitView: View {
                             .buttonStyle(.bordered)
                         Spacer()
                     }
+                    MarkEventBar(text: $markText)
                     Text(vm.readout.tireLine)
                         .font(.footnote.weight(.medium))
                         .frame(maxWidth: .infinity, alignment: .leading)
