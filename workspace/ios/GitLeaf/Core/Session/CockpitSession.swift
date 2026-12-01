@@ -178,6 +178,8 @@ public struct CockpitReadout: Equatable, Sendable {
     public var rangeSub: String
     public var tireLine: String
     public var showsValues: Bool
+    /// Poll or wake-up detail. The state caption stays in `stateText`.
+    public var statusDetail: String? = nil
 
     public var renderedLines: [String] {
         [stateText, soc, dashLine, usable, power, powerSub, soh, sohSub, temp, tempSub, range, rangeSub, tireLine]
@@ -201,7 +203,7 @@ public enum CockpitDisplay {
         }
     }
 
-    public static func readout(state: CockpitConnectionState, readings: CockpitReadings) -> CockpitReadout {
+    public static func readout(state: CockpitConnectionState, readings: CockpitReadings, hint: String? = nil) -> CockpitReadout {
         let caption = stateText(state)
         let show = state == .live || state == .demo
         if !show {
@@ -221,7 +223,8 @@ public enum CockpitDisplay {
                 range: dash,
                 rangeSub: dash,
                 tireLine: caption,
-                showsValues: false
+                showsValues: false,
+                statusDetail: hint
             )
         }
         let soc = readings.realSocPct.map { String(format: "%.1f%%", $0) } ?? "—"
@@ -276,8 +279,15 @@ public enum CockpitDisplay {
             range: range,
             rangeSub: "Normal (155 Wh/km)",
             tireLine: tireLine,
-            showsValues: true
+            showsValues: true,
+            statusDetail: hint
         )
+    }
+
+    /// A missing VCM reply is "—", including while the cockpit is LIVE.
+    public static func vehicleReading(showsValues: Bool, text: String?) -> String {
+        guard showsValues, let text else { return "—" }
+        return text
     }
 
     private static func tireText(_ readings: CockpitReadings, demoWording: Bool) -> String {
@@ -614,7 +624,7 @@ public final class TelemetryStore {
     }
 
     public func readout(generation: LeafGeneration) -> CockpitReadout {
-        CockpitDisplay.readout(state: state, readings: readings(generation: generation))
+        CockpitDisplay.readout(state: state, readings: readings(generation: generation), hint: statusHint)
     }
 
     public var showsNumericValues: Bool { state == .live || state == .demo }

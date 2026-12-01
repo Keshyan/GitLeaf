@@ -917,7 +917,7 @@ public final class GitLeafViewModel: ObservableObject {
     private var activeTripStartSoc: Double = 0
     private var activeTripStartKwh: Double?
     private var activeTripStartOdometer: Int?
-    private var activeTripStartedLive = false
+    private var activeTripStartedInDemo = false
     private var hasLiveBattery = false
     private var hasLiveOdometer = false
     private var pollTail: Task<Void, Never>?
@@ -968,7 +968,9 @@ public final class GitLeafViewModel: ObservableObject {
         publish(store.tpms, to: \.tpms)
         publish(store.vcm, to: \.vcm)
         publish(store.dtcs, to: \.dtcs)
-        publish(store.statusHint ?? CockpitDisplay.stateText(store.state), to: \.statusBanner)
+        let caption = CockpitDisplay.stateText(store.state)
+        let banner = store.statusHint.map { "\(caption)\n\($0)" } ?? caption
+        publish(banner, to: \.statusBanner)
         hasLiveBattery = CockpitStateMachine.countsAsLive(store.state)
         hasLiveOdometer = store.vcm != nil && !store.demoEnabled
     }
@@ -1033,8 +1035,8 @@ public final class GitLeafViewModel: ObservableObject {
             activeTripStartDate = Date()
             activeTripStartSoc = battery?.realSocPct ?? 0
             activeTripStartKwh = battery?.remainingKwh
-            activeTripStartedLive = cockpitState == .live
-            activeTripStartOdometer = (activeTripStartedLive && hasLiveOdometer) ? vcm?.odometerKm : nil
+            activeTripStartedInDemo = demoEnabled
+            activeTripStartOdometer = (!activeTripStartedInDemo && hasLiveOdometer) ? vcm?.odometerKm : nil
             isRecordingTrip = true
         }
     }
@@ -1042,53 +1044,38 @@ public final class GitLeafViewModel: ObservableObject {
     private func finishActiveTrip() {
         let endedAt = Date()
         let startedAt = activeTripStartDate ?? endedAt
-        let startedLive = activeTripStartedLive
-        let stillLive = isRealAdapterConnected && hasLiveBattery
-        if startedLive != stillLive {
+        guard let battery else {
             isRecordingTrip = false
-            activeTripStartedLive = false
-            statusBanner = "Trip discarded so demo data is not mixed into live history."
+            activeTripStartedInDemo = false
             return
         }
-        guard let battery, let vcm else {
-            isRecordingTrip = false
-            return
-        }
-        let used: Double?
-        let regen: Double?
-        if let start = activeTripStartKwh, let end = battery.remainingKwh {
-            used = TripMetrics.energyUsedKwh(startRemaining: start, endRemaining: end)
-            regen = TripMetrics.regenKwh(startRemaining: start, endRemaining: end)
-        } else {
-            used = nil
-            regen = nil
-        }
-        let distance = TripMetrics.distanceKm(
-            startOdometerKm: activeTripStartOdometer,
-            endOdometerKm: vcm.odometerKm,
-            energyUsedKwh: used ?? 0,
-            odometerAvailable: startedLive && hasLiveOdometer && activeTripStartOdometer != nil
-        )
-        let record = TripRecord(
+        let outcome = TripClose.close(
+            startedInDemo: activeTripStartedInDemo,
+            endingInDemo: demoEnabled,
             startedAt: startedAt,
             endedAt: endedAt,
-            distanceKm: distance.distanceKm,
             startSocPct: activeTripStartSoc,
             endSocPct: battery.realSocPct,
-            energyUsedKwh: used,
-            regenKwh: regen,
-            ambientTempC: vcm.ambientTempC,
-            distanceIsEstimated: distance.isEstimated,
-            fromLiveAdapter: startedLive
+            startRemainingKwh: activeTripStartKwh,
+            endRemainingKwh: battery.remainingKwh,
+            startOdometerKm: activeTripStartOdometer,
+            endOdometerKm: vcm?.odometerKm,
+            ambientTempC: vcm?.ambientTempC ?? 0,
+            odometerAvailable: hasLiveOdometer && activeTripStartOdometer != nil
         )
-        trips.insert(record, at: 0)
         isRecordingTrip = false
-        activeTripStartedLive = false
-        if TelemetryPersistencePolicy.shouldPersistToHistory(
-            sourceIsLiveAdapter: startedLive,
-            realAdapterActive: stillLive
-        ) {
-            persistHistory()
+        activeTripStartedInDemo = false
+        switch outcome {
+        case .discardMixedSources:
+            statusBanner = "Trip discarded so demo data is not mixed into live history."
+        case .saved(let record):
+            trips.insert(record, at: 0)
+            if TelemetryPersistencePolicy.shouldPersistToHistory(
+                sourceIsLiveAdapter: record.fromLiveAdapter,
+                realAdapterActive: !demoEnabled && isRealAdapterConnected
+            ) {
+                persistHistory()
+            }
         }
     }
 

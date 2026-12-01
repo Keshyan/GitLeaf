@@ -61,6 +61,11 @@ struct BatteryLabView: View {
                         MetricCard(title: "QUICK CHARGES", value: battery.qcCount.map(String.init) ?? "—", sub: "CHAdeMO DC Fast", accent: .yellow)
                         MetricCard(title: "L1 / L2 CHARGES", value: battery.l1L2Count.map(String.init) ?? "—", sub: "AC Home / Public", accent: .green)
                     }
+                    } else {
+                        Text("No cell data yet")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
 
                     // Historical SOH & Hx Degradation Trend

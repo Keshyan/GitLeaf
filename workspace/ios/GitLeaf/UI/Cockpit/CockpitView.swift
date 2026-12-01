@@ -13,9 +13,16 @@ struct CockpitView: View {
                         Circle()
                             .fill(statusColor)
                             .frame(width: 9, height: 9)
-                        Text(statusText)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(statusText)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            if let detail = vm.readout.statusDetail {
+                                Text(detail)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
                         Spacer()
                         Text(badgeTitle)
                             .font(.caption2.weight(.bold))
@@ -40,7 +47,7 @@ struct CockpitView: View {
                         Circle()
                             .stroke(Color.white.opacity(0.1), lineWidth: 18)
                         Circle()
-                            .trim(from: 0, to: CGFloat((vm.battery?.realSocPct ?? 0) / 100.0))
+                            .trim(from: 0, to: ringFraction)
                             .stroke(
                                 AngularGradient(
                                     colors: [.mint, .cyan, .green],
@@ -49,7 +56,7 @@ struct CockpitView: View {
                                 style: StrokeStyle(lineWidth: 18, lineCap: .round)
                             )
                             .rotationEffect(.degrees(-90))
-                            .animation(.spring(response: 0.6), value: vm.battery?.realSocPct ?? 0)
+                            .animation(.spring(response: 0.6), value: ringFraction)
 
                         VStack(spacing: 4) {
                             Text(vm.readout.soc)
@@ -116,6 +123,12 @@ struct CockpitView: View {
     }
 
     private var badgeColor: Color { statusColor }
+
+    /// The ring fill follows the numbers: hidden while the cockpit shows "—".
+    private var ringFraction: CGFloat {
+        guard vm.readout.showsValues, let soc = vm.battery?.realSocPct else { return 0 }
+        return CGFloat(soc / 100.0)
+    }
 
     private var statusText: String {
         if vm.cockpitState == .live {

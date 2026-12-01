@@ -150,6 +150,61 @@ public enum SOHHistoryLoader {
     }
 }
 
+/// Closing a trip. Real versus demo comes from the demo-mode flag at each end,
+/// not from whether the cockpit is currently LIVE. A stale car still has its last reading.
+public enum TripClose {
+    public enum Outcome {
+        case discardMixedSources
+        case saved(TripRecord)
+    }
+
+    public static func close(
+        startedInDemo: Bool,
+        endingInDemo: Bool,
+        startedAt: Date,
+        endedAt: Date,
+        startSocPct: Double,
+        endSocPct: Double,
+        startRemainingKwh: Double?,
+        endRemainingKwh: Double?,
+        startOdometerKm: Int?,
+        endOdometerKm: Int?,
+        ambientTempC: Double,
+        odometerAvailable: Bool
+    ) -> Outcome {
+        if startedInDemo != endingInDemo {
+            return .discardMixedSources
+        }
+        let used: Double?
+        let regen: Double?
+        if let start = startRemainingKwh, let end = endRemainingKwh {
+            used = TripMetrics.energyUsedKwh(startRemaining: start, endRemaining: end)
+            regen = TripMetrics.regenKwh(startRemaining: start, endRemaining: end)
+        } else {
+            used = nil
+            regen = nil
+        }
+        let distance = TripMetrics.distanceKm(
+            startOdometerKm: startOdometerKm,
+            endOdometerKm: endOdometerKm,
+            energyUsedKwh: used ?? 0,
+            odometerAvailable: odometerAvailable && !startedInDemo
+        )
+        return .saved(TripRecord(
+            startedAt: startedAt,
+            endedAt: endedAt,
+            distanceKm: distance.distanceKm,
+            startSocPct: startSocPct,
+            endSocPct: endSocPct,
+            energyUsedKwh: used,
+            regenKwh: regen,
+            ambientTempC: ambientTempC,
+            distanceIsEstimated: distance.isEstimated,
+            fromLiveAdapter: !startedInDemo
+        ))
+    }
+}
+
 public enum TelemetryPersistencePolicy {
     /// Simulator and demo samples are never written into the shared history,
     /// including while a real adapter is the active connection.

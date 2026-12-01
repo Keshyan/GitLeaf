@@ -343,5 +343,67 @@ final class LeafCaptureTests: XCTestCase {
         store.notePollProblem("Poll error: timed out")
         store.tick()
         XCTAssertEqual(store.statusHint, "Poll error: timed out")
+        let readout = store.readout(generation: .ze1_40)
+        XCTAssertEqual(readout.stateText, "Stale")
+        XCTAssertEqual(readout.statusDetail, "Poll error: timed out")
+        XCTAssertFalse(readout.stateText.contains("Poll error"))
+    }
+
+    func testTripStartedLiveIsSavedAfterGoingStale() {
+        let store = TelemetryStore()
+        store.markReady()
+        store.ingest(result: .success(LeafCaptures.ze1Spaced))
+        XCTAssertEqual(store.state, .live)
+        XCTAssertFalse(store.demoEnabled)
+        let liveSoc = store.battery?.realSocPct ?? -1
+        let started = Date(timeIntervalSince1970: 1_000)
+        store.ingest(result: .failure(OBDTransportError.timeout))
+        store.ingest(result: .failure(OBDTransportError.timeout))
+        store.ingest(result: .failure(OBDTransportError.timeout))
+        XCTAssertEqual(store.state, .stale)
+        let outcome = TripClose.close(
+            startedInDemo: false,
+            endingInDemo: store.demoEnabled,
+            startedAt: started,
+            endedAt: Date(timeIntervalSince1970: 1_200),
+            startSocPct: liveSoc,
+            endSocPct: store.battery?.realSocPct ?? -1,
+            startRemainingKwh: store.battery?.remainingKwh,
+            endRemainingKwh: store.battery?.remainingKwh,
+            startOdometerKm: nil,
+            endOdometerKm: store.vcm?.odometerKm,
+            ambientTempC: store.vcm?.ambientTempC ?? 0,
+            odometerAvailable: false
+        )
+        guard case .saved(let trip) = outcome else {
+            return XCTFail("a trip stopped while stale keeps the last live reading")
+        }
+        XCTAssertTrue(trip.fromLiveAdapter)
+        XCTAssertEqual(trip.endSocPct, liveSoc)
+        XCTAssertEqual(trip.startSocPct, liveSoc)
+        let mixed = TripClose.close(
+            startedInDemo: false,
+            endingInDemo: true,
+            startedAt: started,
+            endedAt: started,
+            startSocPct: liveSoc,
+            endSocPct: liveSoc,
+            startRemainingKwh: nil,
+            endRemainingKwh: nil,
+            startOdometerKm: nil,
+            endOdometerKm: nil,
+            ambientTempC: 0,
+            odometerAvailable: false
+        )
+        if case .discardMixedSources = mixed {
+        } else {
+            XCTFail("mixing a live start with demo data still discards the trip")
+        }
+    }
+
+    func testMissingVehicleTelemetryIsADash() {
+        XCTAssertEqual(CockpitDisplay.vehicleReading(showsValues: true, text: nil), "—")
+        XCTAssertEqual(CockpitDisplay.vehicleReading(showsValues: true, text: "64210 km"), "64210 km")
+        XCTAssertEqual(CockpitDisplay.vehicleReading(showsValues: false, text: "64210 km"), "—")
     }
 }

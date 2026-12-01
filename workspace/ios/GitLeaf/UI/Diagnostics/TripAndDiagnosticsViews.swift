@@ -86,9 +86,9 @@ struct TripEnergyView: View {
                 }
 
                 Section("Vehicle Telemetry") {
-                    LabeledContent("Odometer", value: vm.readout.showsValues ? "\(vm.vcm?.odometerKm ?? 0) km" : "—")
-                    LabeledContent("Ambient Temp", value: vm.readout.showsValues ? String(format: "%.1f °C", vm.vcm?.ambientTempC ?? 0) : "—")
-                    LabeledContent("Climate Draw", value: vm.readout.showsValues ? String(format: "%.2f kW", vm.vcm?.climateKw ?? 0) : "—")
+                    LabeledContent("Odometer", value: CockpitDisplay.vehicleReading(showsValues: vm.readout.showsValues, text: vm.vcm.map { "\($0.odometerKm) km" }))
+                    LabeledContent("Ambient Temp", value: CockpitDisplay.vehicleReading(showsValues: vm.readout.showsValues, text: vm.vcm.map { String(format: "%.1f °C", $0.ambientTempC) }))
+                    LabeledContent("Climate Draw", value: CockpitDisplay.vehicleReading(showsValues: vm.readout.showsValues, text: vm.vcm.map { String(format: "%.2f kW", $0.climateKw) }))
                 }
             }
             .navigationTitle("Trip & Energy")
