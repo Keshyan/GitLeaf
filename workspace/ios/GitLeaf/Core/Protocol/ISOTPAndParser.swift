@@ -193,13 +193,14 @@ public enum LeafCANParser {
     public enum MeasurementLimits {
         public static let minPackVoltageV = 240.0
         public static let maxPackVoltageV = 410.0
-        public static let maxAbsCurrentA = 400.0
+        public static let maxAbsCurrentA = 600.0
         public static let minAmpHours = 15.0
         public static let maxAmpHours = 220.0
         public static let minStateOfHealth = 50.0
         public static let maxStateOfHealth = 100.0
-        public static let minHx = 20.0
-        public static let maxHx = 120.0
+        /// Battery-Emulator keeps Hx when `0 < raw <= 20000` hundredths (200%).
+        public static let minHx = 0.01
+        public static let maxHx = 200.0
     }
 
     /// Why a structurally valid frame is not shown.
@@ -224,11 +225,15 @@ public enum LeafCANParser {
         return refusal(voltageV: voltageV, currentA: currentA, socPct: socPct, ampHours: ahr, hxPct: hx, sohPct: nil)
     }
 
+    /// SOH outside 50–100 refuses the group. Hx outside 0–200% is dropped and does not refuse SOH.
     public static func group61Refusal(_ payload: [UInt8]) -> String? {
         guard payload.count >= 6, payload[0] == 0x61, payload[1] == 0x61 else { return nil }
-        let hx = Double(u16(payload, 2)) / 100.0
         let soh = Double(u16(payload, 4)) / 100.0
-        return refusal(voltageV: nil, currentA: nil, socPct: nil, ampHours: nil, hxPct: hx, sohPct: soh)
+        return refusal(voltageV: nil, currentA: nil, socPct: nil, ampHours: nil, hxPct: nil, sohPct: soh)
+    }
+
+    public static func hxInRange(_ hxPct: Double) -> Bool {
+        refusal(voltageV: nil, currentA: nil, socPct: nil, ampHours: nil, hxPct: hxPct, sohPct: nil) == nil
     }
 
     /// Group 1 (`61 01`). GIDs, QC and L1/L2 are not in this reply. ZE1 Hx and SOH come from group `61`.
@@ -279,20 +284,24 @@ public enum LeafCANParser {
     }
 
     public struct LBCGroup61 {
-        public let hxPct: Double
+        public let hxPct: Double?
         public let sohPct: Double
     }
 
     /// ZE1 `21 61` -> `61 61`. Byte 2 is Hx, byte 4 is SOH. Bytes 6–7 are not usable kWh.
+    /// An out-of-range Hx is omitted; a valid SOH is still returned.
     ///
-    /// OVMS `PollReply_BMS_SOH` reads SOH from the body after the service header (`vehicle_nissanleaf.cpp`, group 0x61 poll).
-    /// With the `61 61` header kept, Hx is bytes 2–3 / 100 and SOH is bytes 4–5 / 100.
+    /// Battery-Emulator `group_7bb == 0x61` first frame: Hx is `u8[4..5]` (payload 2–3) and SOH is
+    /// `u8[6..7]` (payload 4–5), both in hundredths. Hx is kept only when `0 < raw <= 20000` (200%).
+    /// https://github.com/dalathegreat/Battery-Emulator/blob/main/Software/src/battery/NISSAN-LEAF-BATTERY.cpp
+    /// OVMS `PollReply_BMS_SOH` (`vehicle_nissanleaf.cpp`) reads SOH from the same group.
     /// https://github.com/openvehicles/Open-Vehicle-Monitoring-System-3/blob/master/vehicle/OVMS.V3/components/vehicle_nissanleaf/src/vehicle_nissanleaf.cpp
     public static func decodeLBCGroup61(_ payload: [UInt8]) -> LBCGroup61? {
         guard group61Refusal(payload) == nil,
               payload.count >= 6, payload[0] == 0x61, payload[1] == 0x61 else { return nil }
+        let hx = Double(u16(payload, 2)) / 100.0
         return LBCGroup61(
-            hxPct: round2(Double(u16(payload, 2)) / 100.0),
+            hxPct: hxInRange(hx) ? round2(hx) : nil,
             sohPct: round2(Double(u16(payload, 4)) / 100.0)
         )
     }
@@ -321,7 +330,8 @@ public enum LeafCANParser {
                 return "REFUSED: \(reason) len=\(len) raw=\(rawHex)"
             }
             if let health = decodeLBCGroup61(payload) {
-                return "decoded 21 61 OK len=\(len) Hx=\(String(format: "%.2f", health.hxPct)) SOH=\(String(format: "%.2f", health.sohPct)) raw=\(rawHex)"
+                let hx = health.hxPct.map { String(format: "%.2f", $0) } ?? "—"
+                return "decoded 21 61 OK len=\(len) Hx=\(hx) SOH=\(String(format: "%.2f", health.sohPct)) raw=\(rawHex)"
             }
         }
         if payload.count >= 2, payload[0] == 0x61 {

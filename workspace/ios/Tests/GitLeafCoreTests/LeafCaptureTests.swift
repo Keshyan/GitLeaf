@@ -240,18 +240,45 @@ final class LeafCaptureTests: XCTestCase {
 
     func testMeasurementBoundaries() {
         XCTAssertNotNil(LeafCANParser.decodeLBCGroup1(LeafCaptures.ze1(voltageV: 240, currentA: 0, socPct: 0, ampHours: 15)))
-        XCTAssertNotNil(LeafCANParser.decodeLBCGroup1(LeafCaptures.ze1(voltageV: 410, currentA: 399, socPct: 100, ampHours: 220)))
+        XCTAssertNotNil(LeafCANParser.decodeLBCGroup1(LeafCaptures.ze1(voltageV: 410, currentA: 599, socPct: 100, ampHours: 220)))
         XCTAssertNil(LeafCANParser.decodeLBCGroup1(LeafCaptures.ze1(voltageV: 239.99, currentA: 0, socPct: 50, ampHours: 80)))
         XCTAssertNil(LeafCANParser.decodeLBCGroup1(LeafCaptures.ze1(voltageV: 410.01, currentA: 0, socPct: 50, ampHours: 80)))
-        XCTAssertNil(LeafCANParser.decodeLBCGroup1(LeafCaptures.ze1(voltageV: 360, currentA: 400, socPct: 50, ampHours: 80)))
-        XCTAssertNil(LeafCANParser.decodeLBCGroup1(LeafCaptures.ze1(voltageV: 360, currentA: -400, socPct: 50, ampHours: 80)))
+        XCTAssertNil(LeafCANParser.decodeLBCGroup1(LeafCaptures.ze1(voltageV: 360, currentA: 600, socPct: 50, ampHours: 80)))
+        XCTAssertNil(LeafCANParser.decodeLBCGroup1(LeafCaptures.ze1(voltageV: 360, currentA: -600, socPct: 50, ampHours: 80)))
         XCTAssertNil(LeafCANParser.decodeLBCGroup1(LeafCaptures.ze1(voltageV: 360, currentA: 0, socPct: 100.01, ampHours: 80)))
         XCTAssertNil(LeafCANParser.decodeLBCGroup1(LeafCaptures.ze1(voltageV: 360, currentA: 0, socPct: 150, ampHours: 80)))
         XCTAssertNil(LeafCANParser.decodeLBCGroup1(LeafCaptures.ze1(voltageV: 360, currentA: 0, socPct: 50, ampHours: 14.99)))
         XCTAssertNil(LeafCANParser.decodeLBCGroup1(LeafCaptures.ze1(voltageV: 360, currentA: 0, socPct: 50, ampHours: 220.01)))
-        XCTAssertNil(LeafCANParser.decodeLBCGroup61([0x61, 0x61, 0x00, 0x64, 0x13, 0x88]))
+        let droppedHx = LeafCANParser.decodeLBCGroup61([0x61, 0x61, 0x4E, 0x21, 0x13, 0x88])
+        XCTAssertNil(droppedHx?.hxPct)
+        XCTAssertEqual(droppedHx?.sohPct, 50)
         XCTAssertNotNil(LeafCANParser.decodeLBCGroup61([0x61, 0x61, 0x07, 0xD0, 0x13, 0x88]))
-        XCTAssertNotNil(LeafCANParser.decodeLBCGroup61([0x61, 0x61, 0x2E, 0xE0, 0x27, 0x10]))
+        XCTAssertEqual(LeafCANParser.decodeLBCGroup61([0x61, 0x61, 0x4E, 0x20, 0x27, 0x10])?.hxPct, 200)
+        XCTAssertNil(LeafCANParser.decodeLBCGroup61([0x61, 0x61, 0x4E, 0x21, 0x27, 0x10])?.hxPct)
+        XCTAssertEqual(LeafCANParser.decodeLBCGroup61([0x61, 0x61, 0x4E, 0x21, 0x27, 0x10])?.sohPct, 100)
         XCTAssertNil(LeafCANParser.decodeLBCGroup61([0x61, 0x61, 0x0B, 0xB8, 0x13, 0x87]))
+    }
+
+    func testKeptAgeAppearsOnlyAfterAMissedGroup61() {
+        let store = TelemetryStore()
+        store.markReady()
+        store.ingest(result: .success(LeafCaptures.ze1Spaced))
+        store.mergeGroup61(hxPct: 96.5, sohPct: 91.2, now: Date().addingTimeInterval(-10))
+        XCTAssertFalse(store.readout(generation: .ze1_40).renderedLines.joined(separator: "\n").contains("kept"))
+        store.noteGroup61Missed()
+        XCTAssertTrue(store.readout(generation: .ze1_40).renderedLines.joined(separator: "\n").contains("kept"))
+    }
+
+    func testExplicitPickIsNotTheSavedAdapter() {
+        let picked = UUID(uuidString: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE")!
+        let saved = UUID(uuidString: "11111111-2222-3333-4444-555555555555")!
+        XCTAssertEqual(BLESessionPlan.target(picked: picked, saved: saved, scanAll: true), .explicitPick(picked))
+        XCTAssertEqual(BLESessionPlan.target(picked: nil, saved: saved, scanAll: false), .savedDevice(saved))
+        XCTAssertEqual(BLESessionPlan.target(picked: nil, saved: saved, scanAll: true), .scan)
+        let withSaved = BLESessionPlan.budgetSeconds(scanningAll: false, includesSavedConnect: true)
+        let without = BLESessionPlan.budgetSeconds(scanningAll: false, includesSavedConnect: false)
+        XCTAssertEqual(withSaved - without, OBDTiming.bleConnectSeconds)
+        XCTAssertFalse(BLESessionPlan.callbackMatches(tracked: saved, event: picked))
+        XCTAssertTrue(BLESessionPlan.callbackMatches(tracked: picked, event: picked))
     }
 }

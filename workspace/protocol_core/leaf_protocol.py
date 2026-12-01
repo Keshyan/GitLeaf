@@ -142,6 +142,42 @@ def group1_layout(length: int) -> str | None:
     return {0x29: "ZE0", 0x2B: "AZE0", 0x35: "ZE1"}.get(length)
 
 
+# Same limits as the Swift decoder. Current stays under 600 A so a 62 kWh pack
+# under hard acceleration is kept. Hx follows Battery-Emulator group 0x61: 0 < Hx <= 200%.
+MIN_PACK_VOLTAGE_V = 240.0
+MAX_PACK_VOLTAGE_V = 410.0
+MAX_ABS_CURRENT_A = 600.0
+MIN_AMP_HOURS = 15.0
+MAX_AMP_HOURS = 220.0
+MIN_SOH_PCT = 50.0
+MAX_SOH_PCT = 100.0
+MIN_HX_PCT = 0.01
+MAX_HX_PCT = 200.0
+
+
+def _range_reason(
+    voltage_v: float | None = None,
+    current_a: float | None = None,
+    soc_pct: float | None = None,
+    amp_hours: float | None = None,
+    hx_pct: float | None = None,
+    soh_pct: float | None = None,
+) -> str | None:
+    if voltage_v is not None and not (MIN_PACK_VOLTAGE_V <= voltage_v <= MAX_PACK_VOLTAGE_V):
+        return f"pack voltage {voltage_v:.2f} V outside {MIN_PACK_VOLTAGE_V:.0f}–{MAX_PACK_VOLTAGE_V:.0f}"
+    if current_a is not None and abs(current_a) >= MAX_ABS_CURRENT_A:
+        return f"current {current_a:.2f} A at or beyond ±{MAX_ABS_CURRENT_A:.0f}"
+    if soc_pct is not None and not (0 <= soc_pct <= 100):
+        return f"SoC {soc_pct:.2f}% outside 0–100"
+    if amp_hours is not None and not (MIN_AMP_HOURS <= amp_hours <= MAX_AMP_HOURS):
+        return f"Ah {amp_hours:.2f} outside {MIN_AMP_HOURS:.0f}–{MAX_AMP_HOURS:.0f}"
+    if hx_pct is not None and not (MIN_HX_PCT <= hx_pct <= MAX_HX_PCT):
+        return f"Hx {hx_pct:.2f} outside {MIN_HX_PCT:.2f}–{MAX_HX_PCT:.0f}"
+    if soh_pct is not None and not (MIN_SOH_PCT <= soh_pct <= MAX_SOH_PCT):
+        return f"SOH {soh_pct:.2f}% outside {MIN_SOH_PCT:.0f}–{MAX_SOH_PCT:.0f}"
+    return None
+
+
 def decode_lbc_group1(payload: bytes, generation: LeafGeneration = LeafGeneration.ZE1_40) -> LeafBatterySummary:
     """Decode LBC Group 1 (`21 01` -> `61 01`) using the layout selected by ISO-TP length."""
     del generation
@@ -160,7 +196,16 @@ def decode_lbc_group1(payload: bytes, generation: LeafGeneration = LeafGeneratio
         hx_pct = round(_u16(payload, 28) / 100.0, 2)
         real_soc_raw = _u24(payload, 31)
         ahr_raw = _u24(payload, 35)
-    real_soc_pct = min(100.0, max(0.0, real_soc_raw / 10000.0))
+    real_soc_pct = real_soc_raw / 10000.0
+    reason = _range_reason(
+        voltage_v=pack_voltage_v,
+        current_a=pack_current_a,
+        soc_pct=real_soc_pct,
+        amp_hours=ahr_raw / 10000.0,
+        hx_pct=hx_pct,
+    )
+    if reason:
+        raise ValueError(f"REFUSED: {reason}")
     dash_soc_pct = min(100.0, max(0.0, (real_soc_pct - 5.0) / 0.92))
 
     return LeafBatterySummary(
@@ -247,15 +292,25 @@ def decode_lbc_group6_shunts(payload: bytes) -> list[bool]:
     return shunts
 
 
-def decode_lbc_group61_ze1(payload: bytes) -> dict[str, float]:
-    """Decode ZE1 extended LBC Group 61 (`21 61` -> `61 61`) high-res SOH/GIDs."""
+def decode_lbc_group61_ze1(payload: bytes) -> dict[str, float | None]:
+    """Decode ZE1 `21 61`. Hx outside 0–200% is dropped; a valid SOH is kept.
+
+    Offsets match Battery-Emulator ``group_7bb == 0x61`` (payload bytes 2–3 Hx, 4–5 SOH).
+    """
     if len(payload) < 6 or payload[0] != 0x61 or payload[1] != 0x61:
-        raise ValueError("Invalid LBC Group 61 payload (expected header 61 61, >=8 bytes)")
+        raise ValueError("Invalid LBC Group 61 payload (expected header 61 61, >=6 bytes)")
 
     hx_pct = _u16(payload, 2) / 100.0
     soh_pct = _u16(payload, 4) / 100.0
+    soh_reason = _range_reason(soh_pct=soh_pct)
+    if soh_reason:
+        raise ValueError(f"REFUSED: {soh_reason}")
+    if _range_reason(hx_pct=hx_pct):
+        hx_out: float | None = None
+    else:
+        hx_out = round(hx_pct, 2)
     return {
-        "hx_pct": round(hx_pct, 2),
+        "hx_pct": hx_out,
         "soh_pct": round(soh_pct, 2),
     }
 

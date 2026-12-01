@@ -303,3 +303,32 @@ def test_13_clone_framing_noise_and_software_flow_control():
     assert frames[0].data[0] == 0x06
     pressures = decode_tpms_pressures(ISOTPAssembler().assemble(frames))
     assert pressures.rr_psi == 31.0
+
+
+def _ze1_group1(voltage_v: float, current_a: float, soc_pct: float, amp_hours: float) -> bytes:
+    payload = bytearray(0x35)
+    payload[0] = 0x61
+    payload[1] = 0x01
+    current = int(round(current_a * 1024)) & 0xFFFFFFFF
+    payload[2:6] = current.to_bytes(4, "big")
+    payload[20:22] = int(round(voltage_v * 100)).to_bytes(2, "big")
+    soc = int(round(soc_pct * 10000))
+    payload[33:36] = soc.to_bytes(3, "big")
+    ah = int(round(amp_hours * 10000))
+    payload[37:40] = ah.to_bytes(3, "big")
+    return bytes(payload)
+
+
+def test_14_leaf_decode_ranges_match_swift():
+    """Voltage, current, SoC, Ah, Hx and SOH use the same limits as the Swift decoder."""
+    assert decode_lbc_group1(_ze1_group1(360, 599, 50, 80)).pack_current_a == pytest.approx(599, abs=0.05)
+    with pytest.raises(ValueError, match="REFUSED"):
+        decode_lbc_group1(_ze1_group1(360, 600, 50, 80))
+    with pytest.raises(ValueError, match="REFUSED"):
+        decode_lbc_group1(_ze1_group1(125, 0, 50, 80))
+    kept = decode_lbc_group61_ze1(bytes([0x61, 0x61, 0x4E, 0x21, 0x17, 0x70]))
+    assert kept["hx_pct"] is None
+    assert kept["soh_pct"] == pytest.approx(60.0, abs=0.05)
+    assert decode_lbc_group61_ze1(bytes([0x61, 0x61, 0x4E, 0x20, 0x27, 0x10]))["hx_pct"] == 200
+    with pytest.raises(ValueError, match="REFUSED"):
+        decode_lbc_group61_ze1(bytes([0x61, 0x61, 0x0B, 0xB8, 0x13, 0x87]))

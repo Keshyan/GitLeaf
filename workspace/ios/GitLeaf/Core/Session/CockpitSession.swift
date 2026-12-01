@@ -497,19 +497,29 @@ public final class TelemetryStore {
     }
 
     /// Group `61` health. It does not refresh `lastDecodeAt` or the failure count.
-    public func mergeGroup61(hxPct: Double, sohPct: Double, now: Date = Date()) {
-        guard LeafCANParser.refusal(voltageV: nil, currentA: nil, socPct: nil, ampHours: nil, hxPct: hxPct, sohPct: sohPct) == nil else {
+    public private(set) var group61WasMissed = false
+
+    public func noteGroup61Missed() {
+        group61WasMissed = true
+    }
+
+    public func mergeGroup61(hxPct: Double?, sohPct: Double, now: Date = Date()) {
+        guard LeafCANParser.refusal(voltageV: nil, currentA: nil, socPct: nil, ampHours: nil, hxPct: nil, sohPct: sohPct) == nil else {
+            group61WasMissed = true
             return
         }
-        rememberedHx = hxPct
+        if let hxPct, LeafCANParser.hxInRange(hxPct) {
+            rememberedHx = hxPct
+        }
         rememberedSoh = sohPct
         healthDecodedAt = now
+        group61WasMissed = false
         guard !demoEnabled, group1ThisPoll, let current = battery else { return }
         battery = LeafBatterySummary(
             packVoltageV: current.packVoltageV,
             packCurrentA: current.packCurrentA,
             powerKw: current.powerKw,
-            hxPct: hxPct,
+            hxPct: hxPct ?? rememberedHx,
             realSocPct: current.realSocPct,
             dashSocPct: current.dashSocPct,
             ahr: current.ahr,
@@ -568,7 +578,7 @@ public final class TelemetryStore {
 
     public func readings(generation: LeafGeneration, now: Date = Date()) -> CockpitReadings {
         let range = battery?.remainingKwh.map { LeafCANParser.estimateRangeKm(remainingKwh: $0) }
-        let kept = healthDecodedAt.map { max(0, now.timeIntervalSince($0)) }
+        let kept: Double? = group61WasMissed ? healthDecodedAt.map { max(0, now.timeIntervalSince($0)) } : nil
         return CockpitReadings(
             realSocPct: battery?.realSocPct,
             dashSocPct: battery?.dashSocPct,
@@ -656,6 +666,7 @@ public final class TelemetryStore {
         rememberedHx = nil
         rememberedSoh = nil
         healthDecodedAt = nil
+        group61WasMissed = false
     }
 
     private func recompute(now: Date = Date()) {

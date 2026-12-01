@@ -16,6 +16,40 @@ public enum OBDTiming {
     public static let firstATZSeconds: TimeInterval = 8
 }
 
+/// Time budget and callback matching for a Bluetooth connect. Tested without CoreBluetooth.
+public enum BLESessionPlan {
+    /// Includes the saved-device attempt so a later pick still fits before the session times out.
+    public static func budgetSeconds(scanningAll: Bool, includesSavedConnect: Bool) -> TimeInterval {
+        let scanWindow: TimeInterval = 45
+        let scan = scanningAll ? scanWindow : OBDTiming.filteredScanSeconds + scanWindow
+        let saved = includesSavedConnect ? OBDTiming.bleConnectSeconds : 0
+        return saved
+            + scan
+            + OBDTiming.bleConnectSeconds
+            + OBDTiming.serviceDiscoverySeconds
+            + OBDTiming.characteristicDiscoverySeconds
+            + OBDTiming.notifySeconds
+            + 2
+    }
+
+    public enum Target: Equatable {
+        case explicitPick(UUID)
+        case savedDevice(UUID)
+        case scan
+    }
+
+    /// A tap is a direct connection. The saved adapter is only the first attempt, and Scan-all does not use it.
+    public static func target(picked: UUID?, saved: UUID?, scanAll: Bool) -> Target {
+        if let picked { return .explicitPick(picked) }
+        if let saved, !scanAll { return .savedDevice(saved) }
+        return .scan
+    }
+
+    public static func callbackMatches(tracked: UUID?, event: UUID) -> Bool {
+        tracked == event
+    }
+}
+
 /// Poll periods actually used by `GitLeafViewModel.startLivePolling`.
 /// Clone warning copy is derived from this so it cannot drift from the sleep.
 public enum AdapterPollSchedule {

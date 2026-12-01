@@ -127,21 +127,19 @@ public final class BLEOBDTransport: NSObject, OBDTransport, CBCentralManagerDele
     private var servicesLeft = 0
     private var ignoreNextDisconnect = false
     private var preferredID: UUID?
+    private var pickedID: UUID?
     private var preferredAttempt = false
 
     public func connect() async throws {
-        try await open(scanAll: scanAllDevices, preferredID: preferredID)
+        try await open(scanAll: scanAllDevices, savedID: preferredID, pickedID: nil)
     }
 
     /// Filtered scan, then a separate 45 s window for the widened scan and the user's pick.
-    public func open(scanAll: Bool, preferredID: UUID?) async throws {
-        let scanWindow: TimeInterval = 45
-        let budget = (scanAll ? scanWindow : OBDTiming.filteredScanSeconds + scanWindow)
-            + OBDTiming.bleConnectSeconds
-            + OBDTiming.serviceDiscoverySeconds
-            + OBDTiming.characteristicDiscoverySeconds
-            + OBDTiming.notifySeconds
-            + 2
+    /// `pickedID` is an explicit tap and is connected directly. `savedID` is only a first attempt.
+    public func open(scanAll: Bool, savedID: UUID?, pickedID: UUID?) async throws {
+        let includesSaved = pickedID == nil && savedID != nil && !scanAll
+        let scanningAll = scanAll || pickedID != nil
+        let budget = BLESessionPlan.budgetSeconds(scanningAll: scanningAll, includesSavedConnect: includesSaved)
         do {
             try await withTimeout(seconds: budget, timeoutError: .adapterNotFound) { finish in
                 self.bleQueue.async {
@@ -151,9 +149,10 @@ public final class BLEOBDTransport: NSObject, OBDTransport, CBCentralManagerDele
                     self.notifyReady = false
                     self.discovered.removeAll()
                     self.servicePairs.removeAll()
-                    self.scanAllDevices = scanAll
-                    self.preferredID = preferredID
-                    self.trace?("EVT", "Bluetooth connect started")
+                    self.scanAllDevices = scanAll && pickedID == nil
+                    self.preferredID = savedID
+                    self.pickedID = pickedID
+                    self.trace?("EVT", pickedID == nil ? "Bluetooth connect started" : "Bluetooth connect to picked device")
                     self.arm("Bluetooth state", seconds: OBDTiming.bluetoothStateSeconds, failure: "Timed out waiting for Bluetooth.")
                     self.central = CBCentralManager(delegate: self, queue: self.bleQueue)
                 }
@@ -201,11 +200,22 @@ public final class BLEOBDTransport: NSObject, OBDTransport, CBCentralManagerDele
         bleQueue.sync { self.isConnected ? self.peripheral?.identifier : nil }
     }
 
+    private func tracks(_ peripheral: CBPeripheral) -> Bool {
+        BLESessionPlan.callbackMatches(tracked: self.peripheral?.identifier, event: peripheral.identifier)
+    }
+
     private func fallBackToScan() {
         preferredAttempt = false
         preferredID = nil
         acceptedPeripheral = false
-        peripheral = nil
+        if let peripheral, let central {
+            ignoreNextDisconnect = true
+            central.cancelPeripheralConnection(peripheral)
+        }
+        self.peripheral = nil
+        txChar = nil
+        rxChar = nil
+        isConnected = false
         scanAllDevices = true
         guard let central else {
             finishConnect(.failure(OBDTransportError.connectionFailed("Remembered adapter timed out.")))
@@ -282,17 +292,28 @@ public final class BLEOBDTransport: NSObject, OBDTransport, CBCentralManagerDele
         guard connectOpen else { return }
         trace?("BLE", "Bluetooth state \(central.state.rawValue)")
         if central.state == .poweredOn {
-            if let preferredID, !scanAllDevices {
-                let known = central.retrievePeripherals(withIdentifiers: [preferredID])
-                if let peripheral = known.first {
-                    trace?("EVT", "Connecting remembered \(peripheral.name ?? preferredID.uuidString)")
+            switch BLESessionPlan.target(picked: pickedID, saved: preferredID, scanAll: scanAllDevices) {
+            case .explicitPick(let id):
+                if let peripheral = central.retrievePeripherals(withIdentifiers: [id]).first {
+                    trace?("EVT", "Connecting picked \(peripheral.name ?? id.uuidString)")
+                    discovered[peripheral.identifier] = peripheral
+                    beginPeripheralConnect(peripheral, central: central, remembered: false)
+                } else {
+                    trace?("EVT", "Picked device is not cached; scanning for it")
+                    startScan(central, filtered: false)
+                }
+            case .savedDevice(let id):
+                if let peripheral = central.retrievePeripherals(withIdentifiers: [id]).first {
+                    trace?("EVT", "Connecting remembered \(peripheral.name ?? id.uuidString)")
                     discovered[peripheral.identifier] = peripheral
                     beginPeripheralConnect(peripheral, central: central, remembered: true)
-                    return
+                } else {
+                    trace?("EVT", "Remembered device was not available; scanning")
+                    startScan(central, filtered: !scanAllDevices)
                 }
-                trace?("EVT", "Remembered device was not available; scanning")
+            case .scan:
+                startScan(central, filtered: !scanAllDevices)
             }
-            startScan(central, filtered: !scanAllDevices)
         } else if central.state == .poweredOff || central.state == .unauthorized || central.state == .unsupported {
             finishConnect(.failure(OBDTransportError.bluetoothUnavailable))
         }
@@ -326,6 +347,12 @@ public final class BLEOBDTransport: NSObject, OBDTransport, CBCentralManagerDele
         let device = DiscoveredBluetoothDevice(id: peripheral.identifier, name: peripheral.name ?? "Unknown", rssi: RSSI.intValue, matched: matched)
         discovered[peripheral.identifier] = peripheral
         onDeviceDiscovered?(device)
+        if pickedID != nil {
+            if peripheral.identifier == pickedID, !acceptedPeripheral {
+                beginPeripheralConnect(peripheral, central: central, remembered: false)
+            }
+            return
+        }
         switch BLESelectionPolicy.decide(matched: matched, scanAll: scanAllDevices) {
         case .ignore:
             return
@@ -339,6 +366,7 @@ public final class BLEOBDTransport: NSObject, OBDTransport, CBCentralManagerDele
     }
 
     public func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
+        guard tracks(peripheral) || preferredAttempt else { return }
         let message = "BLE connect failed \(error?.localizedDescription ?? "unknown")"
         trace?("ERR", message)
         if preferredAttempt {
@@ -350,6 +378,7 @@ public final class BLEOBDTransport: NSObject, OBDTransport, CBCentralManagerDele
     }
 
     public func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+        guard tracks(peripheral) || ignoreNextDisconnect else { return }
         let message = "BLE Disconnected\(error.map { " (\($0.localizedDescription))" } ?? "")"
         trace?("ERR", message)
         isConnected = false
@@ -364,13 +393,14 @@ public final class BLEOBDTransport: NSObject, OBDTransport, CBCentralManagerDele
     }
 
     public func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
-        guard connectOpen else { return }
+        guard connectOpen, tracks(peripheral) else { return }
         trace?("EVT", "Connected \(peripheral.name ?? peripheral.identifier.uuidString)")
         arm("services", seconds: OBDTiming.serviceDiscoverySeconds, failure: "Timed out discovering Bluetooth services.")
         peripheral.discoverServices(nil)
     }
 
     public func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+        guard tracks(peripheral) else { return }
         if let error {
             trace?("ERR", "Service discovery \(error.localizedDescription)")
             finishConnect(.failure(error))
@@ -391,6 +421,7 @@ public final class BLEOBDTransport: NSObject, OBDTransport, CBCentralManagerDele
     }
 
     public func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
+        guard tracks(peripheral) else { return }
         if let error {
             trace?("ERR", "Characteristic discovery \(error.localizedDescription)")
             servicesLeft = max(0, servicesLeft - 1)
@@ -433,6 +464,7 @@ public final class BLEOBDTransport: NSObject, OBDTransport, CBCentralManagerDele
     }
 
     public func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
+        guard tracks(peripheral) else { return }
         if let error {
             trace?("ERR", "Notify \(error.localizedDescription)")
             finishConnect(.failure(error))
@@ -457,6 +489,7 @@ public final class BLEOBDTransport: NSObject, OBDTransport, CBCentralManagerDele
     }
 
     public func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
+        guard tracks(peripheral) else { return }
         if let error {
             deliverResponse(.failure(error))
             return
@@ -1113,11 +1146,11 @@ public final class GitLeafViewModel: ObservableObject {
         appendTrace("EVT", "picked \(name)")
         #if canImport(CoreBluetooth)
         if liveBLE?.tryChoose(id) == true { return }
-        Task { await connectBLE(scanAll: true, preferredID: id, resetList: false, freshAttempt: true) }
+        Task { await connectBLE(scanAll: false, savedID: nil, pickedID: id, resetList: false, freshAttempt: true) }
         #endif
     }
 
-    private func connectBLE(scanAll: Bool, preferredID: UUID?, resetList: Bool, freshAttempt: Bool) async {
+    private func connectBLE(scanAll: Bool, savedID: UUID?, pickedID: UUID?, resetList: Bool, freshAttempt: Bool) async {
         #if canImport(CoreBluetooth)
         if freshAttempt {
             disconnect()
@@ -1158,7 +1191,7 @@ public final class GitLeafViewModel: ObservableObject {
             store.beginConnect()
             syncStore()
             appendTrace("EVT", "Connecting BLE \(selectedAdapter?.displayName ?? "adapter")")
-            try await ble.open(scanAll: scanAll, preferredID: preferredID)
+            try await ble.open(scanAll: scanAll, savedID: savedID, pickedID: pickedID)
             activeTransport = ble
             isConnected = true
             store.beginInitialize()
@@ -1201,7 +1234,7 @@ public final class GitLeafViewModel: ObservableObject {
             await connectDemo()
         case .ble:
             let saved = scanAllBluetooth ? nil : UserDefaults.standard.string(forKey: Self.savedBLEPeripheralKey).flatMap(UUID.init(uuidString:))
-            await connectBLE(scanAll: scanAllBluetooth, preferredID: saved, resetList: true, freshAttempt: false)
+            await connectBLE(scanAll: scanAllBluetooth, savedID: saved, pickedID: nil, resetList: true, freshAttempt: false)
         case .wifiTCP:
             #if canImport(Network)
             let parsedPort = UInt16(wifiPort) ?? (selectedAdapter.wifiPort ?? 35000)
@@ -1355,12 +1388,17 @@ public final class GitLeafViewModel: ObservableObject {
                 store.ingest(result: .failure(OBDTransportError.timeout))
             }
 
-            if (selectedGeneration == .ze1_40 || selectedGeneration == .ze1_62),
-               let rawG61 = await queryISO(transport, "21 61") {
-                appendTrace("EVT", LeafCANParser.describePollReply(command: "21 61", raw: rawG61, expectedRxID: 0x7BB))
-                if let g61 = try? assembler.assemble(rawELMResponse: rawG61, expectedRxID: 0x7BB),
-                   let extended = LeafCANParser.decodeLBCGroup61(g61) {
-                    store.mergeGroup61(hxPct: extended.hxPct, sohPct: extended.sohPct)
+            if selectedGeneration == .ze1_40 || selectedGeneration == .ze1_62 {
+                if let rawG61 = await queryISO(transport, "21 61") {
+                    appendTrace("EVT", LeafCANParser.describePollReply(command: "21 61", raw: rawG61, expectedRxID: 0x7BB))
+                    if let g61 = try? assembler.assemble(rawELMResponse: rawG61, expectedRxID: 0x7BB),
+                       let extended = LeafCANParser.decodeLBCGroup61(g61) {
+                        store.mergeGroup61(hxPct: extended.hxPct, sohPct: extended.sohPct)
+                    } else {
+                        store.noteGroup61Missed()
+                    }
+                } else {
+                    store.noteGroup61Missed()
                 }
             }
 
