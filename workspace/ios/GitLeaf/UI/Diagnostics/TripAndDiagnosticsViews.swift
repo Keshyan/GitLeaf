@@ -7,6 +7,7 @@ struct TripEnergyView: View {
     var body: some View {
         NavigationStack {
             Form {
+                if vm.demoEnabled { DemoModeBanner() }
                 Section("Elevation-Aware Range Estimator") {
                     VStack(alignment: .leading) {
                         HStack {
@@ -18,9 +19,13 @@ struct TripEnergyView: View {
                         Slider(value: $vm.elevationGainM, in: -800...1200, step: 25)
                     }
 
-                    RangeRow(label: "Eco (130 Wh/km)", km: LeafCANParser.estimateRangeKm(remainingKwh: vm.battery.remainingKwh, whPerKm: 130, elevationGainM: vm.elevationGainM), color: .green)
-                    RangeRow(label: "Normal (155 Wh/km)", km: LeafCANParser.estimateRangeKm(remainingKwh: vm.battery.remainingKwh, whPerKm: 155, elevationGainM: vm.elevationGainM), color: .cyan)
-                    RangeRow(label: "Highway (195 Wh/km)", km: LeafCANParser.estimateRangeKm(remainingKwh: vm.battery.remainingKwh, whPerKm: 195, elevationGainM: vm.elevationGainM), color: .orange)
+                    if vm.readout.showsValues, let remaining = vm.battery?.remainingKwh {
+                    RangeRow(label: "Eco (130 Wh/km)", km: LeafCANParser.estimateRangeKm(remainingKwh: remaining, whPerKm: 130, elevationGainM: vm.elevationGainM), color: .green)
+                    RangeRow(label: "Normal (155 Wh/km)", km: LeafCANParser.estimateRangeKm(remainingKwh: remaining, whPerKm: 155, elevationGainM: vm.elevationGainM), color: .cyan)
+                    RangeRow(label: "Highway (195 Wh/km)", km: LeafCANParser.estimateRangeKm(remainingKwh: remaining, whPerKm: 195, elevationGainM: vm.elevationGainM), color: .orange)
+                    } else {
+                        Text(vm.readout.stateText).foregroundStyle(.secondary)
+                    }
                 }
 
                 Section("Live Trip Recorder & Export") {
@@ -40,14 +45,15 @@ struct TripEnergyView: View {
                     ) {
                         Label("Export Trips as CSV (\(vm.trips.count))", systemImage: "square.and.arrow.up")
                     }
-                    .disabled(vm.trips.isEmpty)
+                    .disabled(vm.trips.isEmpty || vm.demoEnabled)
 
                     ShareLink(
-                        item: TelemetryExporter.abrpJSON(battery: vm.battery, temps: vm.temps, vcm: vm.vcm),
+                        item: TelemetryExporter.abrpJSON(battery: vm.battery ?? LeafBatterySummary(packVoltageV: 0, packCurrentA: 0, powerKw: 0, hxPct: 0, realSocPct: 0, dashSocPct: 0, ahr: 0, sohPct: 0, gids: 0, remainingKwh: 0, qcCount: 0, l1L2Count: 0), temps: vm.temps ?? LeafThermistors(tempsC: [], minC: 0, maxC: 0, avgC: 0, heaterActive: false), vcm: vm.vcm ?? LeafVCMState(speedKmh: 0, gear: "?", ambientTempC: 0, odometerKm: 0, climateKw: 0)),
                         subject: Text("GitLeaf ABRP Live Telemetry JSON")
                     ) {
                         Label("Share ABRP Telemetry Snapshot", systemImage: "paperplane.fill")
                     }
+                    .disabled(vm.demoEnabled || vm.cockpitState != .live)
                 }
 
                 if !vm.trips.isEmpty {
@@ -78,9 +84,9 @@ struct TripEnergyView: View {
                 }
 
                 Section("Vehicle Telemetry") {
-                    LabeledContent("Odometer", value: "\(vm.vcm.odometerKm) km")
-                    LabeledContent("Ambient Temp", value: String(format: "%.1f °C", vm.vcm.ambientTempC))
-                    LabeledContent("Climate Draw", value: String(format: "%.2f kW", vm.vcm.climateKw))
+                    LabeledContent("Odometer", value: vm.readout.showsValues ? "\(vm.vcm?.odometerKm ?? 0) km" : "—")
+                    LabeledContent("Ambient Temp", value: vm.readout.showsValues ? String(format: "%.1f °C", vm.vcm?.ambientTempC ?? 0) : "—")
+                    LabeledContent("Climate Draw", value: vm.readout.showsValues ? String(format: "%.2f kW", vm.vcm?.climateKw ?? 0) : "—")
                 }
             }
             .navigationTitle("Trip & Energy")
@@ -115,8 +121,9 @@ struct DiagnosticsServiceView: View {
                 Section("Raw Adapter Log") {
                     Text(AppBuildInfo.current.logHeader)
                         .font(.caption.monospaced())
-                    if vm.telemetryPhase == .waiting {
-                        Text("Waiting for car data. Commands and adapter replies will appear here.")
+                    if vm.demoEnabled { DemoModeBanner() }
+                    if vm.cockpitState != .live && vm.cockpitState != .demo {
+                        Text(vm.readout.stateText)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -146,16 +153,20 @@ struct DiagnosticsServiceView: View {
                 }
 
                 Section("TPMS 4-Wheel Tire Pressure (PSI)") {
+                    if vm.readout.showsValues, let tpms = vm.tpms {
                     HStack {
-                        TPMSBadge(wheel: "FL", psi: vm.tpms.flPsi)
-                        TPMSBadge(wheel: "FR", psi: vm.tpms.frPsi)
-                        TPMSBadge(wheel: "RL", psi: vm.tpms.rlPsi)
-                        TPMSBadge(wheel: "RR", psi: vm.tpms.rrPsi)
+                        TPMSBadge(wheel: "FL", psi: tpms.flPsi)
+                        TPMSBadge(wheel: "FR", psi: tpms.frPsi)
+                        TPMSBadge(wheel: "RL", psi: tpms.rlPsi)
+                        TPMSBadge(wheel: "rear-right", psi: tpms.rrPsi)
+                    }
+                    } else {
+                        Text("— \(vm.readout.stateText)").foregroundStyle(.secondary)
                     }
                 }
 
                 Section("Diagnostic Trouble Codes (\(vm.dtcs.count))") {
-                    if vm.telemetryPhase == .waiting {
+                    if vm.cockpitState != .live && vm.cockpitState != .demo {
                         Text("Waiting for car data")
                             .foregroundStyle(.secondary)
                     } else if vm.dtcs.isEmpty {

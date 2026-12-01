@@ -227,7 +227,7 @@ final class GitLeafCoreTests: XCTestCase {
         var sawNegativePower = false
         var sawLatency = false
         for tick in 0..<40 {
-            if DemoLeafSnapshot.powerKw(tick: tick) < 0 { sawNegativePower = true }
+            if DemoLeafSnapshot.wavePowerKw(tick: tick) < 0 { sawNegativePower = true }
             if DemoLeafSnapshot.latencyMs(tick: tick) == 16 { sawLatency = true }
         }
         XCTAssertTrue(sawNegativePower)
@@ -239,7 +239,7 @@ final class GitLeafCoreTests: XCTestCase {
 
         XCTAssertEqual(
             LiveDisplayPolicy.phase(realAdapterConnected: true, hasDecodedLiveBattery: false, demoTransportActive: false),
-            .waiting
+            .waitingForData
         )
         XCTAssertEqual(
             LiveDisplayPolicy.phase(realAdapterConnected: true, hasDecodedLiveBattery: true, demoTransportActive: false),

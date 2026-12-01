@@ -14,6 +14,17 @@ struct GitLeafApp: App {
     }
 }
 
+struct DemoModeBanner: View {
+    var body: some View {
+        Text("DEMO - simulated data, not your car")
+            .font(.caption.weight(.bold))
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+            .background(Color.orange)
+            .foregroundStyle(.black)
+    }
+}
+
 struct MainTabView: View {
     @EnvironmentObject var vm: GitLeafViewModel
 

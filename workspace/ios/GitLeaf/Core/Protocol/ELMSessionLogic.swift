@@ -6,6 +6,14 @@ public enum OBDTiming {
     public static let connectTimeoutSeconds: TimeInterval = 10
     public static let commandTimeoutSeconds: TimeInterval = 8
     public static let scanTimeoutSeconds: TimeInterval = 20
+    public static let bluetoothStateSeconds: TimeInterval = 5
+    public static let filteredScanSeconds: TimeInterval = 4
+    public static let openScanSeconds: TimeInterval = 16
+    public static let bleConnectSeconds: TimeInterval = 10
+    public static let serviceDiscoverySeconds: TimeInterval = 8
+    public static let characteristicDiscoverySeconds: TimeInterval = 8
+    public static let notifySeconds: TimeInterval = 5
+    public static let firstATZSeconds: TimeInterval = 8
 }
 
 /// Poll periods actually used by `GitLeafViewModel.startLivePolling`.
@@ -133,60 +141,6 @@ public enum OBDConnectionWatch {
         case .failed(let message):
             return .failed(message)
         }
-    }
-}
-
-/// Fixed demo-snapshot figures. The 1.1.0 car screenshot matched these, including the sine-wave power and latency.
-public enum DemoLeafSnapshot {
-    public static let realSocPct = 76.5
-    public static let dashSocPct = 77.7
-    public static let sohPct = 89.4
-    public static let hxPct = 84.2
-    public static let packVoltageV = 368.4
-    public static let ahr = 99.3
-    public static let rrPsi = 31.0
-
-    public static func gids(maxGids: Int) -> Int {
-        Int(Double(maxGids) * 0.765 * 0.894)
-    }
-
-    public static func remainingKwh(gids: Int, whPerGid: Double) -> Double {
-        ((Double(gids) * whPerGid) / 1000.0 * 100).rounded() / 100
-    }
-
-    public static func powerKw(tick: Int) -> Double {
-        (sin(Double(tick) * 0.6) * 2.4 * 100).rounded() / 100
-    }
-
-    public static func currentAmps(powerKw: Double, packVoltageV: Double) -> Double {
-        guard packVoltageV != 0 else { return 0 }
-        return ((powerKw * 1000.0 / packVoltageV) * 100).rounded() / 100
-    }
-
-    public static func latencyMs(tick: Int) -> Int {
-        12 + (tick % 6)
-    }
-}
-
-public enum TelemetryPhase: String, Sendable {
-    case demo
-    case waiting
-    case live
-}
-
-public enum LiveDisplayPolicy {
-    /// A real adapter shows waiting placeholders until a battery frame decodes. Demo numbers stay on the demo transport only.
-    public static func phase(realAdapterConnected: Bool, hasDecodedLiveBattery: Bool, demoTransportActive: Bool) -> TelemetryPhase {
-        if realAdapterConnected && !hasDecodedLiveBattery {
-            return .waiting
-        }
-        if realAdapterConnected && hasDecodedLiveBattery {
-            return .live
-        }
-        if demoTransportActive {
-            return .demo
-        }
-        return .demo
     }
 }
 

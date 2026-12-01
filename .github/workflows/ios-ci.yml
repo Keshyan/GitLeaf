@@ -45,6 +45,16 @@ jobs:
       - name: Run Swift Package Core Unit Tests
         run: swift test --enable-code-coverage
 
+      - name: Keep demo types inside Core/Demo
+        run: |
+          hits=$(grep -RInE 'DemoLeafSnapshot|VirtualLeafTransport|sampleSnapshot' GitLeaf \
+            --exclude-dir=Demo | grep -v 'Core/Transport/OBDTransports.swift' || true)
+          if [ -n "$hits" ]; then
+            echo "$hits"
+            echo "Demo types leaked outside Core/Demo and the view-model file"
+            exit 1
+          fi
+
       - name: Install XcodeGen
         run: brew install xcodegen
 

@@ -40,7 +40,13 @@ struct AdapterGarageView: View {
                     }
                 }
 
-                if vm.selectedAdapter.transport == .wifiTCP {
+                if vm.demoEnabled { DemoModeBanner() }
+                Toggle("Not listed? Scan all Bluetooth devices", isOn: $vm.scanAllBluetooth)
+                Toggle("Demo mode", isOn: Binding(
+                    get: { vm.demoEnabled },
+                    set: { enabled in Task { await vm.setDemoEnabled(enabled) } }
+                ))
+                if vm.selectedAdapter?.transport == .wifiTCP {
                 Section("Wi-Fi OBD2 Endpoint") {
                     HStack {
                         Text("Host IP")
@@ -66,15 +72,21 @@ struct AdapterGarageView: View {
                         }
                     }
                     .onChange(of: vm.selectedGeneration) { _, _ in
-                        vm.refreshTelemetry()
+                        if vm.demoEnabled || vm.isConnected {
+                            vm.refreshTelemetry()
+                        }
                     }
                 }
 
                 Section("Supported Market OBD2 Adapters") {
                     ForEach(AdapterCatalog.all) { adapter in
                         Button {
-                            vm.selectedAdapter = adapter
-                            Task { await vm.connectSelectedAdapter() }
+                            if adapter.transport == .virtual {
+                                Task { await vm.setDemoEnabled(true) }
+                            } else {
+                                vm.selectedAdapter = adapter
+                                Task { await vm.connectSelectedAdapter() }
+                            }
                         } label: {
                             HStack {
                                 VStack(alignment: .leading, spacing: 3) {
@@ -91,7 +103,7 @@ struct AdapterGarageView: View {
                                     }
                                 }
                                 Spacer()
-                                if vm.selectedAdapter.id == adapter.id {
+                                if vm.selectedAdapter?.id == adapter.id {
                                     Image(systemName: "checkmark.circle.fill")
                                         .foregroundStyle(.mint)
                                 }

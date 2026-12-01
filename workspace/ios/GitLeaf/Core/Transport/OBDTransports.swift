@@ -10,34 +10,6 @@ import Network
 import ExternalAccessory
 #endif
 
-public protocol OBDTransport: AnyObject {
-    var name: String { get }
-    var isConnected: Bool { get }
-    func connect() async throws
-    func disconnect()
-    func sendCommand(_ command: String) async throws -> String
-}
-
-public enum OBDTransportError: Error, LocalizedError, Sendable {
-    case bluetoothUnavailable
-    case adapterNotFound
-    case notConnected
-    case timeout
-    case invalidEndpoint
-    case connectionFailed(String)
-
-    public var errorDescription: String? {
-        switch self {
-        case .bluetoothUnavailable: return "Bluetooth is powered off or unauthorized."
-        case .adapterNotFound: return "No compatible OBD2 adapter found nearby."
-        case .notConnected: return "OBD2 adapter is not connected."
-        case .timeout: return "OBD2 adapter response timed out."
-        case .invalidEndpoint: return "Wi-Fi OBD2 port is invalid."
-        case .connectionFailed(let message): return message
-        }
-    }
-}
-
 /// Resumes a continuation at most once. Transport callbacks and timeouts race.
 private final class ResumeOnce<T>: @unchecked Sendable {
     private let lock = NSLock()
@@ -107,87 +79,6 @@ private func withVoidTimeout(
     try await withTimeout(seconds: seconds, timeoutError: timeoutError, start)
 }
 
-/// Built-in deterministic Virtual Nissan Leaf simulator so users can explore GitLeaf offline.
-public final class VirtualLeafTransport: OBDTransport {
-    public let name = "Virtual Leaf ZE1 (40 kWh)"
-    public private(set) var isConnected = false
-    private var txHeader: String = "79B"
-    private var clearedDTCs = false
-
-    public init() {}
-
-    public func connect() async throws {
-        try await Task.sleep(nanoseconds: 150_000_000)
-        isConnected = true
-    }
-
-    public func disconnect() {
-        isConnected = false
-    }
-
-    public func sendCommand(_ command: String) async throws -> String {
-        let cmd = command.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        if cmd == "ATZ" || cmd == "ATI" { return "ELM327 v1.5\r\n>" }
-        if cmd == "STI" { return "STN2255 v5.6.5\r\n>" }
-        if cmd.hasPrefix("ATSH") {
-            txHeader = cmd.replacingOccurrences(of: "ATSH", with: "").trimmingCharacters(in: .whitespaces)
-            return "OK\r\n>"
-        }
-        if cmd.hasPrefix("AT") || cmd.hasPrefix("ST") { return "OK\r\n>" }
-        if cmd == "14 FF FF FF" || cmd == "14FFFFFF" {
-            clearedDTCs = true
-            return "7BB 01 54 00 00 00 00 00 00\r\n>"
-        }
-        return "OK\r\n>"
-    }
-
-    public func sampleSnapshot(generation: LeafGeneration) -> (LeafBatterySummary, LeafCellPack, LeafThermistors, LeafTPMS, LeafVCMState, [DTCEntry]) {
-        let gids = DemoLeafSnapshot.gids(maxGids: generation.maxGids)
-        let remKwh = DemoLeafSnapshot.remainingKwh(gids: gids, whPerGid: generation.whPerGid)
-        let summary = LeafBatterySummary(
-            packVoltageV: DemoLeafSnapshot.packVoltageV,
-            packCurrentA: 12.5,
-            powerKw: 4.61,
-            hxPct: DemoLeafSnapshot.hxPct,
-            realSocPct: DemoLeafSnapshot.realSocPct,
-            dashSocPct: DemoLeafSnapshot.dashSocPct,
-            ahr: DemoLeafSnapshot.ahr,
-            sohPct: DemoLeafSnapshot.sohPct,
-            gids: gids,
-            remainingKwh: remKwh,
-            qcCount: 47,
-            l1L2Count: 812
-        )
-        var voltages: [Int] = []
-        var shunts: [Bool] = []
-        for i in 0..<96 {
-            let base = 3838 + (i % 7) - 3
-            voltages.append(i == 41 ? 3796 : base)
-            shunts.append(i == 8 || i == 40 || i == 72)
-        }
-        let minMv = voltages.min() ?? 3796
-        let maxMv = voltages.max() ?? 3841
-        let avgMv = Double(voltages.reduce(0, +)) / 96.0
-        let cells = LeafCellPack(
-            voltagesMv: voltages,
-            minMv: minMv,
-            maxMv: maxMv,
-            avgMv: (avgMv * 10).rounded() / 10,
-            deltaMv: maxMv - minMv,
-            weakCellIndices: [42],
-            shuntActive: shunts
-        )
-        let temps = LeafThermistors(tempsC: [18.0, 19.0, 18.0, 17.0], minC: 17.0, maxC: 19.0, avgC: 18.0, heaterActive: false)
-        let tpms = LeafTPMS(flPsi: 36.0, frPsi: 36.25, rlPsi: 35.5, rrPsi: DemoLeafSnapshot.rrPsi)
-        let vcm = LeafVCMState(speedKmh: 0.0, gear: "P", ambientTempC: 14.5, odometerKm: 64_210, climateKw: 0.4)
-        let dtcs: [DTCEntry] = clearedDTCs ? [] : [
-            DTCEntry(ecu: "LBC", code: "P3173", statusByte: 0x09, description: "LBC Battery Cell Voltage Sensor Fault", severity: "CRITICAL"),
-            DTCEntry(ecu: "BCM", code: "B26F2", statusByte: 0x08, description: "BCM Keyless Antenna Warning", severity: "INFO")
-        ]
-        return (summary, cells, temps, tpms, vcm, dtcs)
-    }
-}
-
 #if canImport(CoreBluetooth)
 /// CoreBluetooth BLE 4.0/5.0 Transport covering Veepeak, OBDLink CX, Vgate iCar Pro, vLinker, LELink², Carista & Generic ELM327 BLE.
 public final class BLEOBDTransport: NSObject, OBDTransport, CBCentralManagerDelegate, CBPeripheralDelegate {
@@ -213,12 +104,22 @@ public final class BLEOBDTransport: NSObject, OBDTransport, CBCentralManagerDele
     private var connectOpen = false
     private let ioLock = NSLock()
     private let bleQueue = DispatchQueue(label: "gitleaf.ble")
+    public var scanAllDevices = false
+    public var trace: ((String, String) -> Void)?
+    public var commandTimeout: TimeInterval = OBDTiming.commandTimeoutSeconds
+    private var phaseTicket = 0
+    private var acceptedPeripheral = false
+    private var notifyReady = false
 
     public func connect() async throws {
         connectOpen = true
+        acceptedPeripheral = false
+        notifyReady = false
+        trace?("EVT", "Bluetooth connect started")
         do {
             try await withTimeout(seconds: OBDTiming.scanTimeoutSeconds, timeoutError: .adapterNotFound) { finish in
                 self.connectFinish = finish
+                self.arm("Bluetooth state", seconds: OBDTiming.bluetoothStateSeconds, failure: "Timed out waiting for Bluetooth.")
                 self.central = CBCentralManager(delegate: self, queue: self.bleQueue)
             }
             connectOpen = false
@@ -226,8 +127,20 @@ public final class BLEOBDTransport: NSObject, OBDTransport, CBCentralManagerDele
             connectOpen = false
             connectFinish = nil
             central?.stopScan()
+            trace?("ERR", error.localizedDescription)
             disconnect()
             throw error
+        }
+    }
+
+    private func arm(_ name: String, seconds: TimeInterval, failure: String) {
+        phaseTicket += 1
+        let ticket = phaseTicket
+        trace?("EVT", "Waiting for \(name)")
+        bleQueue.asyncAfter(deadline: .now() + seconds) { [weak self] in
+            guard let self, self.connectOpen, self.phaseTicket == ticket, !self.isConnected else { return }
+            self.trace?("ERR", "Timeout: \(name)")
+            self.finishConnect(.failure(OBDTransportError.connectionFailed(failure)))
         }
     }
 
@@ -245,7 +158,7 @@ public final class BLEOBDTransport: NSObject, OBDTransport, CBCentralManagerDele
         }
         let payload = Data((command + "\r").utf8)
         do {
-            return try await withTimeout(seconds: OBDTiming.commandTimeoutSeconds) { finish in
+            return try await withTimeout(seconds: commandTimeout) { finish in
                 self.ioLock.lock()
                 self.commandExchange = ELMCommandExchange(startedAt: Date())
                 self.acceptingResponse = true
@@ -286,51 +199,122 @@ public final class BLEOBDTransport: NSObject, OBDTransport, CBCentralManagerDele
 
     public func centralManagerDidUpdateState(_ central: CBCentralManager) {
         guard connectOpen else { return }
+        trace?("BLE", "Bluetooth state \(central.state.rawValue)")
         if central.state == .poweredOn {
-            central.scanForPeripherals(withServices: Self.knownServiceUUIDs, options: nil)
+            startScan(central, filtered: !scanAllDevices)
         } else if central.state == .poweredOff || central.state == .unauthorized || central.state == .unsupported {
             finishConnect(.failure(OBDTransportError.bluetoothUnavailable))
+        }
+    }
+
+    private func startScan(_ central: CBCentralManager, filtered: Bool) {
+        central.stopScan()
+        if filtered {
+            trace?("EVT", "Scan start filter \(Self.knownServiceUUIDs.map(\.uuidString).joined(separator: ","))")
+            central.scanForPeripherals(withServices: Self.knownServiceUUIDs, options: nil)
+            phaseTicket += 1
+            let ticket = phaseTicket
+            bleQueue.asyncAfter(deadline: .now() + OBDTiming.filteredScanSeconds) { [weak self] in
+                guard let self, self.connectOpen, self.phaseTicket == ticket, !self.acceptedPeripheral else { return }
+                self.trace?("EVT", "Filtered scan had no match; scanning all Bluetooth devices")
+                self.scanAllDevices = true
+                self.startScan(central, filtered: false)
+            }
+        } else {
+            trace?("EVT", "Scan start with no service filter")
+            central.scanForPeripherals(withServices: nil, options: nil)
+            arm("open scan", seconds: OBDTiming.openScanSeconds, failure: "Timed out waiting for a Bluetooth device.")
         }
     }
 
     public func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral, advertisementData: [String: Any], rssi RSSI: NSNumber) {
         guard connectOpen else { return }
         let advUUIDs = (advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID])?.map { $0.uuidString } ?? []
-        guard AdapterCatalog.matchBLE(name: peripheral.name, serviceUUIDs: advUUIDs) != nil else { return }
+        let matched = AdapterCatalog.matchBLE(name: peripheral.name, serviceUUIDs: advUUIDs) != nil
+        trace?("BLE", "Discovered name=\(peripheral.name ?? "?") rssi=\(RSSI) uuids=\(advUUIDs.joined(separator: ",")) matched=\(matched)")
+        let accept = scanAllDevices || matched || acceptedPeripheral
+        guard matched || scanAllDevices else {
+            if !acceptedPeripheral {
+                // Keep scanning. The filtered-scan timer widens the filter.
+            }
+            return
+        }
+        guard !acceptedPeripheral else { return }
+        acceptedPeripheral = true
         central.stopScan()
+        trace?("EVT", "Scan stop")
         self.peripheral = peripheral
         self.name = peripheral.name ?? "BLE OBD2 Adapter"
         peripheral.delegate = self
+        arm("connect", seconds: OBDTiming.bleConnectSeconds, failure: "Timed out connecting to the Bluetooth adapter.")
         central.connect(peripheral, options: nil)
+        _ = accept
     }
 
     public func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         guard connectOpen else { return }
-        peripheral.discoverServices(Self.knownServiceUUIDs)
+        trace?("EVT", "Connected \(peripheral.name ?? peripheral.identifier.uuidString)")
+        arm("services", seconds: OBDTiming.serviceDiscoverySeconds, failure: "Timed out discovering Bluetooth services.")
+        peripheral.discoverServices(nil)
     }
 
     public func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
-        guard error == nil, let services = peripheral.services else { return }
+        if let error {
+            trace?("ERR", "Service discovery \(error.localizedDescription)")
+            finishConnect(.failure(error))
+            return
+        }
+        let services = peripheral.services ?? []
         for service in services {
+            trace?("BLE", "Service \(service.uuid.uuidString)")
             peripheral.discoverCharacteristics(nil, for: service)
         }
+        arm("characteristics", seconds: OBDTiming.characteristicDiscoverySeconds, failure: "Timed out discovering Bluetooth characteristics.")
     }
 
     public func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
-        guard error == nil, let chars = service.characteristics else { return }
+        if let error {
+            trace?("ERR", "Characteristic discovery \(error.localizedDescription)")
+            return
+        }
+        let chars = service.characteristics ?? []
         for char in chars {
+            trace?("BLE", "Characteristic \(char.uuid.uuidString) properties=\(Self.propertyNames(char.properties))")
             if char.properties.contains(.notify) || char.properties.contains(.indicate) {
                 rxChar = char
-                peripheral.setNotifyValue(true, for: char)
             }
             if char.properties.contains(.write) || char.properties.contains(.writeWithoutResponse) {
                 txChar = char
             }
         }
-        if connectOpen && txChar != nil && rxChar != nil && !isConnected {
-            isConnected = true
-            finishConnect(.success(()))
+        guard connectOpen, let tx = txChar, let rx = rxChar, !isConnected else { return }
+        trace?("EVT", "Chosen TX \(tx.uuid.uuidString) RX \(rx.uuid.uuidString)")
+        arm("notify", seconds: OBDTiming.notifySeconds, failure: "Timed out enabling Bluetooth notifications.")
+        peripheral.setNotifyValue(true, for: rx)
+    }
+
+    public func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
+        if let error {
+            trace?("ERR", "Notify \(error.localizedDescription)")
+            finishConnect(.failure(error))
+            return
         }
+        trace?("BLE", "Notify \(characteristic.uuid.uuidString) isNotifying=\(characteristic.isNotifying)")
+        guard connectOpen, txChar != nil, rxChar != nil, characteristic.isNotifying, !isConnected else { return }
+        notifyReady = true
+        isConnected = true
+        finishConnect(.success(()))
+    }
+
+    private static func propertyNames(_ properties: CBCharacteristicProperties) -> String {
+        var names: [String] = []
+        if properties.contains(.broadcast) { names.append("broadcast") }
+        if properties.contains(.read) { names.append("read") }
+        if properties.contains(.writeWithoutResponse) { names.append("writeWithoutResponse") }
+        if properties.contains(.write) { names.append("write") }
+        if properties.contains(.notify) { names.append("notify") }
+        if properties.contains(.indicate) { names.append("indicate") }
+        return names.joined(separator: ",")
     }
 
     public func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
@@ -672,35 +656,32 @@ public final class MFiOBDTransport: OBDTransport {
 @MainActor
 public final class GitLeafViewModel: ObservableObject {
     @Published public var selectedGeneration: LeafGeneration = .ze1_40
-    @Published public var selectedAdapter: AdapterSpec = AdapterCatalog.all.last!
+    @Published public var selectedAdapter: AdapterSpec?
     @Published public var isConnected: Bool = false
     @Published public var isPolling: Bool = false
     @Published public var adapterTier: AdapterTier = .stnPro
     @Published public var adapterWarning: String? = nil
-    @Published public var latencyMs: Int = 18
+    @Published public var latencyMs: Int = 0
     @Published public var readOnlySafeMode: Bool = true
     @Published public var elevationGainM: Double = 0.0
     @Published public var wifiHost: String = "192.168.0.10"
     @Published public var wifiPort: String = "35000"
-    @Published public var statusBanner: String = "Ready — Tap Connect or Demo Mode"
+    @Published public var statusBanner: String = "Not connected"
     @Published public private(set) var rawLogLines: [String] = []
+    @Published public var scanAllBluetooth = false
+    @Published public var showLog = false
+    @Published public var cockpitState: CockpitConnectionState = .idle
+    @Published public var demoEnabled = false
 
     public var rawLogText: String { rawLogLines.joined(separator: "\n") }
+    public var readout: CockpitReadout { store.readout(generation: selectedGeneration) }
 
-    public var telemetryPhase: TelemetryPhase {
-        LiveDisplayPolicy.phase(
-            realAdapterConnected: isRealAdapterConnected,
-            hasDecodedLiveBattery: hasLiveBattery,
-            demoTransportActive: activeTransport is VirtualLeafTransport
-        )
-    }
-
-    @Published public var battery: LeafBatterySummary
-    @Published public var cells: LeafCellPack
-    @Published public var temps: LeafThermistors
-    @Published public var tpms: LeafTPMS
-    @Published public var vcm: LeafVCMState
-    @Published public var dtcs: [DTCEntry]
+    @Published public var battery: LeafBatterySummary?
+    @Published public var cells: LeafCellPack?
+    @Published public var temps: LeafThermistors?
+    @Published public var tpms: LeafTPMS?
+    @Published public var vcm: LeafVCMState?
+    @Published public var dtcs: [DTCEntry] = []
 
     @Published public var sohHistory: [SOHSnapshot] = []
     @Published public var trips: [TripRecord] = []
@@ -715,6 +696,7 @@ public final class GitLeafViewModel: ObservableObject {
     private var pollTail: Task<Void, Never>?
 
     private let simulator = VirtualLeafTransport()
+    private let store = TelemetryStore(savedAdapterID: UserDefaults.standard.string(forKey: AdapterSelectionStore.defaultsKey))
     private var activeTransport: OBDTransport?
     private var pollingTask: Task<Void, Never>?
     private let interlock = SafetyInterlock()
@@ -729,14 +711,24 @@ public final class GitLeafViewModel: ObservableObject {
     private let tripStoreKey = "gitleaf_trip_history_v1"
 
     public init() {
-        let initial = simulator.sampleSnapshot(generation: .ze1_40)
-        self.battery = initial.0
-        self.cells = initial.1
-        self.temps = initial.2
-        self.tpms = initial.3
-        self.vcm = initial.4
-        self.dtcs = initial.5
+        selectedAdapter = AdapterCatalog.all.first { $0.id == store.selectedAdapterID }
+        syncStore()
         loadPersistedHistory()
+        appendTrace("EVT", "App start \(AppBuildInfo.current.logHeader)")
+    }
+
+    private func syncStore() {
+        cockpitState = store.state
+        demoEnabled = store.demoEnabled
+        battery = store.battery
+        cells = store.cells
+        temps = store.temps
+        tpms = store.tpms
+        vcm = store.vcm
+        dtcs = store.dtcs
+        statusBanner = CockpitDisplay.stateText(store.state)
+        hasLiveBattery = store.lastDecodeAt != nil && !store.demoEnabled
+        hasLiveOdometer = store.vcm != nil && !store.demoEnabled
     }
 
     private func loadPersistedHistory() {
@@ -765,11 +757,11 @@ public final class GitLeafViewModel: ObservableObject {
     }
 
     public func logSOHSnapshot() {
-        let liveSample = hasLiveBattery && isRealAdapterConnected
+        let liveSample = cockpitState == .live
         guard TelemetryPersistencePolicy.shouldPersistToHistory(
             sourceIsLiveAdapter: liveSample,
             realAdapterActive: isRealAdapterConnected
-        ) else {
+        ), let battery, let vcm, let temps else {
             statusBanner = "SOH history is recorded from a live adapter, not demo data."
             return
         }
@@ -791,10 +783,10 @@ public final class GitLeafViewModel: ObservableObject {
             finishActiveTrip()
         } else {
             activeTripStartDate = Date()
-            activeTripStartSoc = battery.realSocPct
-            activeTripStartKwh = battery.remainingKwh
-            activeTripStartedLive = isRealAdapterConnected && hasLiveBattery
-            activeTripStartOdometer = (activeTripStartedLive && hasLiveOdometer) ? vcm.odometerKm : nil
+            activeTripStartSoc = battery?.realSocPct ?? 0
+            activeTripStartKwh = battery?.remainingKwh ?? 0
+            activeTripStartedLive = cockpitState == .live
+            activeTripStartOdometer = (activeTripStartedLive && hasLiveOdometer) ? vcm?.odometerKm : nil
             isRecordingTrip = true
         }
     }
@@ -808,6 +800,10 @@ public final class GitLeafViewModel: ObservableObject {
             isRecordingTrip = false
             activeTripStartedLive = false
             statusBanner = "Trip discarded so demo data is not mixed into live history."
+            return
+        }
+        guard let battery, let vcm else {
+            isRecordingTrip = false
             return
         }
         let used = TripMetrics.energyUsedKwh(startRemaining: activeTripStartKwh, endRemaining: battery.remainingKwh)
@@ -851,10 +847,9 @@ public final class GitLeafViewModel: ObservableObject {
         activeTransport = nil
         isConnected = false
         isPolling = false
-        hasLiveBattery = false
-        hasLiveOdometer = false
         adapterWarning = nil
-        statusBanner = "Disconnected — Ready"
+        store.disconnect()
+        syncStore()
     }
 
     private func invalidateSimulatedVehicleState() {
@@ -863,40 +858,69 @@ public final class GitLeafViewModel: ObservableObject {
         vcm = LeafVCMState(speedKmh: 0, gear: "?", ambientTempC: 0, odometerKm: 0, climateKw: 0)
     }
 
+    public func setDemoEnabled(_ enabled: Bool) async {
+        if enabled {
+            disconnect()
+            store.setDemoEnabled(true, generation: selectedGeneration)
+            syncStore()
+            try? await simulator.connect()
+            activeTransport = simulator
+            isConnected = true
+            adapterTier = .stnPro
+            adapterWarning = nil
+            appendTrace("EVT", "Demo enabled")
+            syncStore()
+        } else {
+            appendTrace("EVT", "Demo disabled")
+            disconnect()
+        }
+    }
+
     public func connectDemo() async {
-        disconnect()
-        rawLogLines = []
-        try? await simulator.connect()
-        activeTransport = simulator
-        isConnected = true
-        adapterTier = .stnPro
-        adapterWarning = nil
-        latencyMs = 14
-        statusBanner = "Connected to Virtual Leaf (\(selectedGeneration.displayName))"
-        refreshTelemetry()
-        startLivePolling()
+        await setDemoEnabled(true)
     }
 
     public func connectSelectedAdapter() async {
+        guard let selectedAdapter, selectedAdapter.transport != .virtual else {
+            statusBanner = "Choose an adapter"
+            return
+        }
         disconnect()
-        rawLogLines = []
+        store.rememberAdapter(id: selectedAdapter.id)
+        UserDefaults.standard.set(selectedAdapter.id, forKey: AdapterSelectionStore.defaultsKey)
+        store.beginScan()
+        syncStore()
         switch selectedAdapter.transport {
         case .virtual:
             await connectDemo()
         case .ble:
             #if canImport(CoreBluetooth)
             let ble = BLEOBDTransport()
+            ble.scanAllDevices = scanAllBluetooth
+            ble.trace = { [weak self] kind, text in
+                Task { @MainActor in self?.appendTrace(kind, text) }
+            }
             do {
-                statusBanner = "Scanning BLE for \(selectedAdapter.displayName)..."
+                store.beginConnect()
+                syncStore()
+                appendTrace("EVT", "Connecting BLE \(selectedAdapter.displayName)")
                 try await ble.connect()
                 activeTransport = ble
                 isConnected = true
-                beginLiveSession()
+                store.beginInitialize()
+                syncStore()
+                ble.commandTimeout = OBDTiming.firstATZSeconds
                 try await initializeELM327(on: ble)
-                statusBanner = "Connected to \(ble.name) (\(adapterTier.rawValue))"
+                ble.commandTimeout = OBDTiming.commandTimeoutSeconds
+                store.markReady()
+                syncStore()
                 startLivePolling()
             } catch {
-                statusBanner = error.localizedDescription
+                appendTrace("ERR", error.localizedDescription)
+                store.failConnection()
+                syncStore()
+                activeTransport = nil
+                isConnected = false
             }
             #endif
         case .wifiTCP:
@@ -907,56 +931,51 @@ public final class GitLeafViewModel: ObservableObject {
                 port: parsedPort
             )
             do {
+                store.beginConnect()
+                syncStore()
                 try await wifi.connect()
                 activeTransport = wifi
                 isConnected = true
-                beginLiveSession()
+                store.beginInitialize()
+                syncStore()
                 try await initializeELM327(on: wifi)
-                statusBanner = "Connected to \(wifi.name)"
+                store.markReady()
+                syncStore()
                 startLivePolling()
             } catch {
-                statusBanner = error.localizedDescription
+                appendTrace("ERR", error.localizedDescription)
+                store.failConnection()
+                syncStore()
+                activeTransport = nil
+                isConnected = false
             }
             #endif
         case .mfiEA:
             #if canImport(ExternalAccessory) && os(iOS)
             let mfi = MFiOBDTransport()
             do {
+                store.beginConnect()
+                syncStore()
                 try await mfi.connect()
                 activeTransport = mfi
                 isConnected = true
-                beginLiveSession()
+                store.beginInitialize()
+                syncStore()
                 try await initializeELM327(on: mfi)
-                statusBanner = "Connected to \(mfi.name)"
+                store.markReady()
+                syncStore()
                 startLivePolling()
             } catch {
-                statusBanner = error.localizedDescription
+                appendTrace("ERR", error.localizedDescription)
+                store.failConnection()
+                syncStore()
+                activeTransport = nil
+                isConnected = false
             }
             #else
             statusBanner = "MFi ExternalAccessory is supported on physical iOS devices."
             #endif
         }
-    }
-
-    private func beginLiveSession() {
-        hasLiveBattery = false
-        hasLiveOdometer = false
-        battery = LeafBatterySummary(
-            packVoltageV: 0, packCurrentA: 0, powerKw: 0, hxPct: 0,
-            realSocPct: 0, dashSocPct: 0, ahr: 0, sohPct: 0,
-            gids: 0, remainingKwh: 0, qcCount: 0, l1L2Count: 0
-        )
-        cells = LeafCellPack(
-            voltagesMv: Array(repeating: 0, count: 96),
-            minMv: 0, maxMv: 0, avgMv: 0, deltaMv: 0,
-            weakCellIndices: [],
-            shuntActive: Array(repeating: false, count: 96)
-        )
-        temps = LeafThermistors(tempsC: [], minC: 0, maxC: 0, avgC: 0, heaterActive: false)
-        tpms = LeafTPMS(flPsi: 0, frPsi: 0, rlPsi: 0, rrPsi: 0)
-        vcm = LeafVCMState(speedKmh: 0, gear: "?", ambientTempC: 0, odometerKm: 0, climateKw: 0)
-        dtcs = []
-        statusBanner = "Waiting for car data"
     }
 
     private func initializeELM327(on transport: OBDTransport) async throws {
@@ -965,10 +984,13 @@ public final class GitLeafViewModel: ObservableObject {
         for cmd in ["ATE0", "ATL0", "ATS0", "ATH1", "ATSP6", "ATCAF0"] {
             _ = try await sendLogged(transport, cmd)
         }
-        for cmd in ["ATAT1", "ATAL", "ATST96"] {
-            _ = await tryCommand(transport, cmd)
+        for cmd in ["ATAT1", "ATAL", "ATST96", "AT@1", "AT@2", "ATDPN", "ATRV"] {
+            if let reply = await tryCommand(transport, cmd) {
+                store.noteIdentity(command: cmd, response: reply)
+            }
         }
         let elm = try await sendLogged(transport, "ATI")
+        store.noteIdentity(command: "ATI", response: elm)
         let stn = try await sendLogged(transport, "STI")
         let cfc = (await tryCommand(transport, "ATCFC1")) ?? "?"
         let fcsm = (await tryCommand(transport, "ATFCSM1")) ?? "?"
@@ -980,9 +1002,8 @@ public final class GitLeafViewModel: ObservableObject {
             adapterTier = .elm327CloneV21
         }
         adapterWarning = AdapterPollSchedule.cloneWarning(for: adapterTier)
-        if !hasLiveBattery {
-            statusBanner = "Waiting for car data"
-        }
+        appendTrace("EVT", "Adapter tier \(adapterTier.rawValue)")
+        syncStore()
     }
 
     public func startLivePolling() {
@@ -1014,7 +1035,7 @@ public final class GitLeafViewModel: ObservableObject {
             guard !isRealAdapterConnected else { return }
             demoTick += 1
             let snap = simulator.sampleSnapshot(generation: selectedGeneration)
-            let waveKw = DemoLeafSnapshot.powerKw(tick: demoTick)
+            let waveKw = DemoLeafSnapshot.wavePowerKw(tick: demoTick)
             let base = snap.0
             guard let current = activeTransport, current === transport, !isRealAdapterConnected else { return }
             self.battery = LeafBatterySummary(
@@ -1047,34 +1068,33 @@ public final class GitLeafViewModel: ObservableObject {
         var sawLive = false
 
         if await selectECU(transport, header: "79B") {
-            if let rawG1 = await queryISO(transport, "21 01"),
-               let g1Bytes = try? assembler.assemble(rawELMResponse: rawG1, expectedRxID: 0x7BB),
-               let summary = LeafCANParser.decodeLBCGroup1(g1Bytes, generation: selectedGeneration) {
-                self.battery = summary
-                self.hasLiveBattery = true
-                self.statusBanner = "Live data from \(transport.name)"
-                sawLive = true
+            if let rawG1 = await queryISO(transport, "21 01") {
+                store.ingest(.success(rawG1))
+                if store.battery != nil { sawLive = true }
+            } else {
+                store.ingest(.failure(OBDTransportError.timeout))
             }
 
             if (selectedGeneration == .ze1_40 || selectedGeneration == .ze1_62),
                let rawG61 = await queryISO(transport, "21 61"),
                let g61 = try? assembler.assemble(rawELMResponse: rawG61, expectedRxID: 0x7BB),
                let extended = LeafCANParser.decodeLBCGroup61(g61),
-               hasLiveBattery {
-                self.battery = LeafBatterySummary(
-                    packVoltageV: battery.packVoltageV,
-                    packCurrentA: battery.packCurrentA,
-                    powerKw: battery.powerKw,
-                    hxPct: battery.hxPct,
-                    realSocPct: battery.realSocPct,
-                    dashSocPct: battery.dashSocPct,
-                    ahr: battery.ahr,
+               let current = store.battery {
+                store.updateBattery(LeafBatterySummary(
+                    packVoltageV: current.packVoltageV,
+                    packCurrentA: current.packCurrentA,
+                    powerKw: current.powerKw,
+                    hxPct: current.hxPct,
+                    realSocPct: current.realSocPct,
+                    dashSocPct: current.dashSocPct,
+                    ahr: current.ahr,
                     sohPct: extended.sohPct,
                     gids: extended.gids,
                     remainingKwh: extended.usableKwh,
-                    qcCount: battery.qcCount,
-                    l1L2Count: battery.l1L2Count
-                )
+                    qcCount: current.qcCount,
+                    l1L2Count: current.l1L2Count
+                ))
+                sawLive = true
             }
 
             let shunts: [Bool]
@@ -1088,20 +1108,20 @@ public final class GitLeafViewModel: ObservableObject {
             if let rawG2 = await queryISO(transport, "21 02"),
                let g2Bytes = try? assembler.assemble(rawELMResponse: rawG2, expectedRxID: 0x7BB),
                let cellPack = LeafCANParser.decodeLBCGroup2Cells(g2Bytes, shunts: shunts) {
-                self.cells = cellPack
+                store.applyCells(cellPack)
                 sawLive = true
             }
 
             if let rawG4 = await queryISO(transport, "21 04"),
                let g4Bytes = try? assembler.assemble(rawELMResponse: rawG4, expectedRxID: 0x7BB),
                let therm = LeafCANParser.decodeLBCGroup4Temps(g4Bytes) {
-                self.temps = therm
+                store.applyTemps(therm)
                 sawLive = true
             }
 
             if let rawDTC = await queryISO(transport, "19 02 FF"),
                let dtcBytes = try? assembler.assemble(rawELMResponse: rawDTC, expectedRxID: 0x7BB) {
-                self.dtcs = LeafCANParser.decodeUDSDTCs(dtcBytes, ecu: "LBC")
+                store.applyDTCs(LeafCANParser.decodeUDSDTCs(dtcBytes, ecu: "LBC"))
                 sawLive = true
             }
         }
@@ -1110,7 +1130,7 @@ public final class GitLeafViewModel: ObservableObject {
            let rawTPMS = await queryISO(transport, "21 0E"),
            let tpmsBytes = try? assembler.assemble(rawELMResponse: rawTPMS, expectedRxID: 0x765),
            let parsedTpms = LeafCANParser.decodeTPMS(tpmsBytes) {
-            self.tpms = parsedTpms
+            store.ingest(.success(rawTPMS))
             sawLive = true
         }
 
@@ -1121,9 +1141,7 @@ public final class GitLeafViewModel: ObservableObject {
         if sawLive {
             self.latencyMs = max(1, Int(Date().timeIntervalSince(start) * 1000))
         }
-        if !lastPollFailed && sawLive && statusBanner.hasPrefix("Poll error:") {
-            statusBanner = "Connected to \(transport.name)"
-        }
+        syncStore()
     }
 
     private var lastPollFailed = false
@@ -1185,11 +1203,11 @@ public final class GitLeafViewModel: ObservableObject {
 
     /// VCM speed, gear, and ambient (`0x797`), plus cluster odometer (`0x743`).
     private func pollVehicleState(on transport: OBDTransport) async -> Bool {
-        var gear = vcm.gear
-        var speed = vcm.speedKmh
-        var ambient = vcm.ambientTempC
-        var odometer = vcm.odometerKm
-        let climate = vcm.climateKw
+        var gear = vcm?.gear ?? "?"
+        var speed = vcm?.speedKmh ?? 0
+        var ambient = vcm?.ambientTempC ?? 0
+        var odometer = vcm?.odometerKm ?? 0
+        let climate = vcm?.climateKw ?? 0
         var updated = false
 
         if await selectECU(transport, header: "797") {
@@ -1223,42 +1241,34 @@ public final class GitLeafViewModel: ObservableObject {
         }
 
         if updated {
-            vcm = LeafVCMState(
+            store.applyVCM(LeafVCMState(
                 speedKmh: speed,
                 gear: gear,
                 ambientTempC: ambient,
                 odometerKm: odometer,
                 climateKw: climate
-            )
+            ))
         }
         return updated
     }
 
     public func refreshTelemetry() {
-        if isRealAdapterConnected {
+        if demoEnabled {
+            store.setDemoEnabled(true, generation: selectedGeneration)
+            syncStore()
+        } else if isRealAdapterConnected {
             Task { await self.pollOnce() }
-        } else {
-            applySimulatorSnapshot()
         }
-    }
-
-    private func applySimulatorSnapshot() {
-        let snap = simulator.sampleSnapshot(generation: selectedGeneration)
-        self.battery = snap.0
-        self.cells = snap.1
-        self.temps = snap.2
-        self.tpms = snap.3
-        self.vcm = snap.4
-        self.dtcs = snap.5
-        self.hasLiveBattery = false
-        self.hasLiveOdometer = false
     }
 
     public func executeServiceCommand(_ command: ServiceCommandType, confirmed: Bool) async -> Result<String, Error> {
         do {
+            guard isConnected else {
+                return .failure(OBDTransportError.notConnected)
+            }
             let (txID, bytes) = try interlock.authorize(
                 command: command,
-                vcm: vcm,
+                vcm: vcm ?? LeafVCMState(speedKmh: 0, gear: "?", ambientTempC: 0, odometerKm: 0, climateKw: 0),
                 readOnlyMode: readOnlySafeMode,
                 userConfirmed: confirmed
             )
@@ -1268,10 +1278,7 @@ public final class GitLeafViewModel: ObservableObject {
                 _ = try await sendLogged(transport, LeafELMFraming.pciPrefixed(hex))
                 await pollOnce()
             } else {
-                if command == .clearDTCs {
-                    _ = try await simulator.sendCommand("14 FF FF FF")
-                }
-                applySimulatorSnapshot()
+                return .failure(OBDTransportError.notConnected)
             }
             return .success("\(command.rawValue) completed safely.")
         } catch {
