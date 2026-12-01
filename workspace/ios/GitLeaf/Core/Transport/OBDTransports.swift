@@ -125,7 +125,8 @@ public final class BLEOBDTransport: NSObject, OBDTransport, CBCentralManagerDele
     private var discovered: [UUID: CBPeripheral] = [:]
     private var servicePairs: [(known: Bool, service: String, tx: CBCharacteristic, rx: CBCharacteristic)] = []
     private var servicesLeft = 0
-    private var ignoreNextDisconnect = false
+    /// Identifier of a connect we cancelled. Only that peripheral's disconnect is ignored.
+    private var ignoredDisconnectID: UUID?
     private var preferredID: UUID?
     private var pickedID: UUID?
     private var preferredAttempt = false
@@ -209,7 +210,7 @@ public final class BLEOBDTransport: NSObject, OBDTransport, CBCentralManagerDele
         preferredID = nil
         acceptedPeripheral = false
         if let peripheral, let central {
-            ignoreNextDisconnect = true
+            ignoredDisconnectID = peripheral.identifier
             central.cancelPeripheralConnection(peripheral)
         }
         self.peripheral = nil
@@ -238,10 +239,12 @@ public final class BLEOBDTransport: NSObject, OBDTransport, CBCentralManagerDele
 
     public func disconnect() {
         bleQueue.async {
-            self.ignoreNextDisconnect = true
             self.connectOpen = false
             self.connectFinish = nil
-            if let p = self.peripheral { self.central?.cancelPeripheralConnection(p) }
+            if let p = self.peripheral {
+                self.ignoredDisconnectID = p.identifier
+                self.central?.cancelPeripheralConnection(p)
+            }
             self.central?.stopScan()
             self.peripheral = nil
             self.txChar = nil
@@ -378,14 +381,15 @@ public final class BLEOBDTransport: NSObject, OBDTransport, CBCentralManagerDele
     }
 
     public func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
-        guard tracks(peripheral) || ignoreNextDisconnect else { return }
+        let cancelled = BLESessionPlan.ignoresDisconnect(cancelled: ignoredDisconnectID, event: peripheral.identifier)
+        guard tracks(peripheral) || cancelled else { return }
         let message = "BLE Disconnected\(error.map { " (\($0.localizedDescription))" } ?? "")"
         trace?("ERR", message)
-        isConnected = false
-        if ignoreNextDisconnect {
-            ignoreNextDisconnect = false
+        if cancelled {
+            ignoredDisconnectID = nil
             return
         }
+        isConnected = false
         onLinkLost?(message)
         if connectFinish != nil {
             finishConnect(.failure(error ?? OBDTransportError.notConnected))
@@ -394,6 +398,7 @@ public final class BLEOBDTransport: NSObject, OBDTransport, CBCentralManagerDele
 
     public func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         guard connectOpen, tracks(peripheral) else { return }
+        ignoredDisconnectID = nil
         trace?("EVT", "Connected \(peripheral.name ?? peripheral.identifier.uuidString)")
         arm("services", seconds: OBDTiming.serviceDiscoverySeconds, failure: "Timed out discovering Bluetooth services.")
         peripheral.discoverServices(nil)
@@ -964,7 +969,7 @@ public final class GitLeafViewModel: ObservableObject {
         publish(store.vcm, to: \.vcm)
         publish(store.dtcs, to: \.dtcs)
         publish(store.statusHint ?? CockpitDisplay.stateText(store.state), to: \.statusBanner)
-        hasLiveBattery = store.lastDecodeAt != nil && !store.demoEnabled
+        hasLiveBattery = CockpitStateMachine.countsAsLive(store.state)
         hasLiveOdometer = store.vcm != nil && !store.demoEnabled
     }
 
@@ -1499,11 +1504,11 @@ public final class GitLeafViewModel: ObservableObject {
 
     private func notePollFailure(_ error: Error) {
         lastPollFailed = true
-        if hasLiveBattery {
-            statusBanner = "Poll error: \(error.localizedDescription)"
-        } else {
-            statusBanner = "Waiting for car data — \(error.localizedDescription)"
-        }
+        let message = hasLiveBattery
+            ? "Poll error: \(error.localizedDescription)"
+            : "Waiting for car data — \(error.localizedDescription)"
+        store.notePollProblem(message)
+        syncStore()
     }
 
     private func appendTrace(_ direction: String, _ text: String) {

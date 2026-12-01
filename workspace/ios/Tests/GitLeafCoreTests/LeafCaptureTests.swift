@@ -2,6 +2,33 @@ import XCTest
 @testable import GitLeafCore
 
 enum LeafCaptures {
+    /// ZE0 is `0x29` and AZE0 is `0x2B`. Hx is bytes 28–29 on both.
+    static func legacyGroup1(length: Int, voltageV: Double, currentA: Double, socPct: Double, ampHours: Double, hxPct: Double) -> [UInt8] {
+        var payload = [UInt8](repeating: 0, count: length)
+        payload[0] = 0x61
+        payload[1] = 0x01
+        let currentBits = UInt32(bitPattern: Int32((currentA * 1024).rounded()))
+        payload[2] = UInt8((currentBits >> 24) & 0xFF)
+        payload[3] = UInt8((currentBits >> 16) & 0xFF)
+        payload[4] = UInt8((currentBits >> 8) & 0xFF)
+        payload[5] = UInt8(currentBits & 0xFF)
+        let volts = UInt16((voltageV * 100).rounded())
+        payload[20] = UInt8(volts >> 8)
+        payload[21] = UInt8(volts & 0xFF)
+        let hx = UInt16((hxPct * 100).rounded())
+        payload[28] = UInt8(hx >> 8)
+        payload[29] = UInt8(hx & 0xFF)
+        let soc = UInt32(max(0, (socPct * 10000).rounded()))
+        payload[31] = UInt8((soc >> 16) & 0xFF)
+        payload[32] = UInt8((soc >> 8) & 0xFF)
+        payload[33] = UInt8(soc & 0xFF)
+        let ah = UInt32(max(0, (ampHours * 10000).rounded()))
+        payload[35] = UInt8((ah >> 16) & 0xFF)
+        payload[36] = UInt8((ah >> 8) & 0xFF)
+        payload[37] = UInt8(ah & 0xFF)
+        return payload
+    }
+
     static func ze1(voltageV: Double, currentA: Double, socPct: Double, ampHours: Double) -> [UInt8] {
         var payload = [UInt8](repeating: 0, count: 0x35)
         payload[0] = 0x61
@@ -280,5 +307,41 @@ final class LeafCaptureTests: XCTestCase {
         XCTAssertEqual(withSaved - without, OBDTiming.bleConnectSeconds)
         XCTAssertFalse(BLESessionPlan.callbackMatches(tracked: saved, event: picked))
         XCTAssertTrue(BLESessionPlan.callbackMatches(tracked: picked, event: picked))
+        XCTAssertTrue(BLESessionPlan.ignoresDisconnect(cancelled: saved, event: saved))
+        XCTAssertFalse(BLESessionPlan.ignoresDisconnect(cancelled: saved, event: picked))
+        XCTAssertFalse(BLESessionPlan.ignoresDisconnect(cancelled: nil, event: saved))
+    }
+
+    func testGroup1DropsOutOfRangeHxAndStaysLive() {
+        let high = LeafCaptures.legacyGroup1(length: 0x29, voltageV: 360, currentA: 1, socPct: 50, ampHours: 80, hxPct: 201)
+        let zero = LeafCaptures.legacyGroup1(length: 0x2B, voltageV: 360, currentA: 1, socPct: 50, ampHours: 80, hxPct: 0)
+        let kept = LeafCaptures.legacyGroup1(length: 0x29, voltageV: 360, currentA: 1, socPct: 50, ampHours: 80, hxPct: 200)
+        XCTAssertNil(LeafCANParser.group1Refusal(high))
+        XCTAssertNil(LeafCANParser.decodeLBCGroup1(high)?.hxPct)
+        XCTAssertEqual(LeafCANParser.decodeLBCGroup1(high)?.packVoltageV, 360)
+        XCTAssertEqual(LeafCANParser.decodeLBCGroup1(high)?.realSocPct, 50)
+        XCTAssertEqual(LeafCANParser.decodeLBCGroup1(high)?.ahr, 80)
+        XCTAssertNil(LeafCANParser.decodeLBCGroup1(zero)?.hxPct)
+        XCTAssertEqual(LeafCANParser.decodeLBCGroup1(zero)?.ahr, 80)
+        XCTAssertEqual(LeafCANParser.decodeLBCGroup1(kept)?.hxPct, 200)
+        let described = LeafCANParser.describePollReply(command: "21 01", raw: LeafCaptures.elm(high), expectedRxID: 0x7BB)
+        XCTAssertFalse(described.hasPrefix("REFUSED:"))
+        XCTAssertTrue(described.contains("Hx=—"))
+        let store = TelemetryStore()
+        store.markReady()
+        store.ingest(result: .success(LeafCaptures.elm(high)))
+        XCTAssertEqual(store.state, .live)
+        XCTAssertNil(store.battery?.hxPct)
+        XCTAssertNotNil(store.lastDecodeAt)
+        store.ingest(result: .failure(OBDTransportError.timeout))
+        store.ingest(result: .failure(OBDTransportError.timeout))
+        store.ingest(result: .failure(OBDTransportError.timeout))
+        XCTAssertEqual(store.state, .stale)
+        XCTAssertNotNil(store.lastDecodeAt)
+        XCTAssertFalse(CockpitStateMachine.countsAsLive(store.state))
+        XCTAssertTrue(CockpitStateMachine.countsAsLive(.live))
+        store.notePollProblem("Poll error: timed out")
+        store.tick()
+        XCTAssertEqual(store.statusHint, "Poll error: timed out")
     }
 }

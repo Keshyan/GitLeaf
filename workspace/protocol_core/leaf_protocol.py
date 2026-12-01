@@ -193,7 +193,9 @@ def decode_lbc_group1(payload: bytes, generation: LeafGeneration = LeafGeneratio
         real_soc_raw = _u24(payload, 33)
         ahr_raw = _u24(payload, 37)
     else:
-        hx_pct = round(_u16(payload, 28) / 100.0, 2)
+        raw_hx = _u16(payload, 28) / 100.0
+        # Same rule as group 61: an Hx of 0 or above 200% is dropped, not a reason to refuse the frame.
+        hx_pct = None if _range_reason(hx_pct=raw_hx) else round(raw_hx, 2)
         real_soc_raw = _u24(payload, 31)
         ahr_raw = _u24(payload, 35)
     real_soc_pct = real_soc_raw / 10000.0
@@ -202,7 +204,6 @@ def decode_lbc_group1(payload: bytes, generation: LeafGeneration = LeafGeneratio
         current_a=pack_current_a,
         soc_pct=real_soc_pct,
         amp_hours=ahr_raw / 10000.0,
-        hx_pct=hx_pct,
     )
     if reason:
         raise ValueError(f"REFUSED: {reason}")

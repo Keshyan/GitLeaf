@@ -48,6 +48,11 @@ public enum BLESessionPlan {
     public static func callbackMatches(tracked: UUID?, event: UUID) -> Bool {
         tracked == event
     }
+
+    /// A cancelled connect ignores only that peripheral's disconnect. A later connect clears it.
+    public static func ignoresDisconnect(cancelled: UUID?, event: UUID) -> Bool {
+        cancelled == event
+    }
 }
 
 /// Poll periods actually used by `GitLeafViewModel.startLivePolling`.

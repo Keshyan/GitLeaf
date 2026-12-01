@@ -332,3 +332,29 @@ def test_14_leaf_decode_ranges_match_swift():
     assert decode_lbc_group61_ze1(bytes([0x61, 0x61, 0x4E, 0x20, 0x27, 0x10]))["hx_pct"] == 200
     with pytest.raises(ValueError, match="REFUSED"):
         decode_lbc_group61_ze1(bytes([0x61, 0x61, 0x0B, 0xB8, 0x13, 0x87]))
+
+
+def _legacy_group1(length: int, voltage_v: float, current_a: float, soc_pct: float, amp_hours: float, hx_pct: float) -> bytes:
+    payload = bytearray(length)
+    payload[0] = 0x61
+    payload[1] = 0x01
+    current = int(round(current_a * 1024)) & 0xFFFFFFFF
+    payload[2:6] = current.to_bytes(4, "big")
+    payload[20:22] = int(round(voltage_v * 100)).to_bytes(2, "big")
+    payload[28:30] = int(round(hx_pct * 100)).to_bytes(2, "big")
+    payload[31:34] = int(round(soc_pct * 10000)).to_bytes(3, "big")
+    payload[35:38] = int(round(amp_hours * 10000)).to_bytes(3, "big")
+    return bytes(payload)
+
+
+def test_15_group1_drops_out_of_range_hx():
+    """ZE0 and AZE0 keep the frame when Hx is 0 or above 200%."""
+    high = decode_lbc_group1(_legacy_group1(0x29, 360, 1, 50, 80, 201))
+    assert high.hx_pct is None
+    assert high.pack_voltage_v == pytest.approx(360)
+    assert high.real_soc_pct == pytest.approx(50)
+    assert high.ahr == pytest.approx(80)
+    zero = decode_lbc_group1(_legacy_group1(0x2B, 360, 1, 50, 80, 0))
+    assert zero.hx_pct is None
+    assert zero.pack_voltage_v == pytest.approx(360)
+    assert decode_lbc_group1(_legacy_group1(0x29, 360, 1, 50, 80, 200)).hx_pct == 200

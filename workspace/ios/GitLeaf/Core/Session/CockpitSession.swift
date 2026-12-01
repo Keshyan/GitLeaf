@@ -18,6 +18,11 @@ public enum CockpitStateMachine {
     public static let staleFailureCount = 3
     public static let staleInterval: TimeInterval = 15
 
+    /// A trip or poll finished while stale is not a live sample. `lastDecodeAt` staying set does not count.
+    public static func countsAsLive(_ state: CockpitConnectionState) -> Bool {
+        state == .live
+    }
+
     public struct Input: Equatable, Sendable {
         public var demoEnabled: Bool
         public var link: Link
@@ -501,6 +506,12 @@ public final class TelemetryStore {
 
     public func noteGroup61Missed() {
         group61WasMissed = true
+    }
+
+    /// Survives the next cockpit sync. `syncStore` publishes this instead of a banner written beside it.
+    public func notePollProblem(_ message: String) {
+        guard !demoEnabled else { return }
+        statusHint = message
     }
 
     public func mergeGroup61(hxPct: Double?, sohPct: Double, now: Date = Date()) {

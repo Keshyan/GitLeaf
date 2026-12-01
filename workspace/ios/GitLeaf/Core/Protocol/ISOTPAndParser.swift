@@ -211,18 +211,16 @@ public enum LeafCANParser {
         let voltageV = Double(u16(payload, 20)) / 100.0
         let socPct: Double
         let ahr: Double
-        let hx: Double?
         switch layout {
         case .ze0, .aze0:
-            hx = Double(u16(payload, 28)) / 100.0
             socPct = Double(u24(payload, 31)) / 10000.0
             ahr = Double(u24(payload, 35)) / 10000.0
         case .ze1:
-            hx = nil
             socPct = Double(u24(payload, 33)) / 10000.0
             ahr = Double(u24(payload, 37)) / 10000.0
         }
-        return refusal(voltageV: voltageV, currentA: currentA, socPct: socPct, ampHours: ahr, hxPct: hx, sohPct: nil)
+        // Hx outside 0–200% is dropped by the decoder. It does not refuse the rest of the frame.
+        return refusal(voltageV: voltageV, currentA: currentA, socPct: socPct, ampHours: ahr, hxPct: nil, sohPct: nil)
     }
 
     /// SOH outside 50–100 refuses the group. Hx outside 0–200% is dropped and does not refuse SOH.
@@ -237,6 +235,7 @@ public enum LeafCANParser {
     }
 
     /// Group 1 (`61 01`). GIDs, QC and L1/L2 are not in this reply. ZE1 Hx and SOH come from group `61`.
+    /// ZE0/AZE0 Hx outside 0–200% is omitted, the same rule as group `61`, and the rest of the frame stays live.
     ///
     /// Layout and offsets, payload including the `61 01` header:
     /// - OVMS `PollReply_Battery`, `vehicle_nissanleaf.cpp` (length 39/41/51 is the body after `61 01`; add 2).
@@ -258,7 +257,8 @@ public enum LeafCANParser {
         let ahr: Double
         switch layout {
         case .ze0, .aze0:
-            hx = Double(u16(payload, 28)) / 100.0
+            let rawHx = Double(u16(payload, 28)) / 100.0
+            hx = hxInRange(rawHx) ? rawHx : nil
             socPct = Double(u24(payload, 31)) / 10000.0
             ahr = Double(u24(payload, 35)) / 10000.0
         case .ze1:
