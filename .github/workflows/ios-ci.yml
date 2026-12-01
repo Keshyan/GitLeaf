@@ -41,6 +41,46 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Freeze the protocol parser bytes
+        working-directory: ${{ github.workspace }}
+        run: |
+          hash=$(git hash-object workspace/ios/GitLeaf/Core/Protocol/ISOTPAndParser.swift)
+          echo "ISOTPAndParser blob $hash"
+          test "$hash" = "4940fae129c560f417a9b01424ba43eb614cb43f"
+
+      - name: Existing tests lose no lines except AdapterLog caps
+        working-directory: ${{ github.workspace }}
+        run: |
+          python3 - <<'PY'
+          import subprocess
+          import sys
+          base = "c80f9e74155675d69c3cb172d5a6016620db9618"
+          diff = subprocess.check_output(
+              ["git", "diff", "-U0", base, "--", "workspace/ios/Tests"],
+              text=True,
+          )
+          file = ""
+          bad = []
+          for line in diff.splitlines():
+              if line.startswith("diff --git"):
+                  file = line
+                  continue
+              if not line.startswith("-") or line.startswith("---"):
+                  continue
+              allowed = "AdapterLogTests.swift" in file and any(
+                  token in line for token in ("500", "64 * 1024", "64*1024", "maxLines", "maxBytes")
+              )
+              if not allowed:
+                  bad.append(f"{file}: {line}")
+          if bad:
+              print("Removed test lines that are not AdapterLog cap numbers:")
+              print("\n".join(bad))
+              sys.exit(1)
+          print("Test deletions are limited to AdapterLog cap lines")
+          PY
 
       - name: Run Swift Package Core Unit Tests
         run: swift test --enable-code-coverage
