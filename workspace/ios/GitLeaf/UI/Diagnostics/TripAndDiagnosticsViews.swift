@@ -86,9 +86,10 @@ struct TripEnergyView: View {
                 }
 
                 Section("Vehicle Telemetry") {
-                    LabeledContent("Odometer", value: CockpitDisplay.vehicleReading(showsValues: vm.readout.showsValues, text: vm.vcm.map { "\($0.odometerKm) km" }))
-                    LabeledContent("Ambient Temp", value: CockpitDisplay.vehicleReading(showsValues: vm.readout.showsValues, text: vm.vcm.map { String(format: "%.1f °C", $0.ambientTempC) }))
-                    LabeledContent("Climate Draw", value: CockpitDisplay.vehicleReading(showsValues: vm.readout.showsValues, text: vm.vcm.map { String(format: "%.2f kW", $0.climateKw) }))
+                    LabeledContent("Odometer", value: CockpitDisplay.vehicleReading(showsValues: vm.readout.showsValues, text: vm.signals.odometerKm.map { "\($0) km" }))
+                    LabeledContent("Ambient Temp", value: CockpitDisplay.vehicleReading(showsValues: vm.readout.showsValues, text: vm.signals.ambientTempC.map { VehicleFieldText.ambient($0) }))
+                    LabeledContent("Gear", value: CockpitDisplay.vehicleReading(showsValues: vm.readout.showsValues, text: vm.signals.gear))
+                    LabeledContent("Speed", value: CockpitDisplay.vehicleReading(showsValues: vm.readout.showsValues, text: vm.signals.speedKmh.map { String(format: "%.1f km/h", $0) }))
                 }
             }
             .navigationTitle("Trip & Energy")
@@ -97,16 +98,17 @@ struct TripEnergyView: View {
 }
 
 private func tripLine(_ trip: TripRecord) -> String {
+    guard let distanceKm = trip.distanceKm else { return "—" }
     if trip.distanceIsEstimated, trip.energyUsedKwh == nil {
         return "— km"
     }
     if trip.distanceIsEstimated, let wh = trip.whPerKm {
-        return String(format: "%.1f km (estimated) • %.0f Wh/km", trip.distanceKm, wh)
+        return String(format: "%.1f km (estimated) • %.0f Wh/km", distanceKm, wh)
     }
     if let wh = trip.whPerKm {
-        return String(format: "%.1f km • %.0f Wh/km", trip.distanceKm, wh)
+        return String(format: "%.1f km • %.0f Wh/km", distanceKm, wh)
     }
-    return String(format: "%.1f km", trip.distanceKm)
+    return String(format: "%.1f km", distanceKm)
 }
 
 private func regenLine(_ trip: TripRecord) -> String {

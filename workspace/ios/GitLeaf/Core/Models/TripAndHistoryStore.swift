@@ -1,24 +1,24 @@
 import Foundation
 
-public struct SOHSnapshot: Identifiable, Codable, Sendable {
+public struct SOHSnapshot: Identifiable, Codable, Equatable, Sendable {
     public let id: UUID
     public let date: Date
-    public let odometerKm: Int
+    public let odometerKm: Int?
     public let sohPct: Double
     public let hxPct: Double
     public let ahr: Double
-    public let packTempC: Double
+    public let packTempC: Double?
     /// False for session-only demo rows. Those rows are not written to the shared store.
     public let fromLiveAdapter: Bool
 
     public init(
         id: UUID = UUID(),
         date: Date = Date(),
-        odometerKm: Int,
+        odometerKm: Int? = nil,
         sohPct: Double,
         hxPct: Double,
         ahr: Double,
-        packTempC: Double,
+        packTempC: Double? = nil,
         fromLiveAdapter: Bool = true
     ) {
         self.id = id
@@ -39,11 +39,11 @@ public struct SOHSnapshot: Identifiable, Codable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(UUID.self, forKey: .id)
         date = try container.decode(Date.self, forKey: .date)
-        odometerKm = try container.decode(Int.self, forKey: .odometerKm)
+        odometerKm = try container.decodeIfPresent(Int.self, forKey: .odometerKm)
         sohPct = try container.decode(Double.self, forKey: .sohPct)
         hxPct = try container.decode(Double.self, forKey: .hxPct)
         ahr = try container.decode(Double.self, forKey: .ahr)
-        packTempC = try container.decode(Double.self, forKey: .packTempC)
+        packTempC = try container.decodeIfPresent(Double.self, forKey: .packTempC)
         fromLiveAdapter = try container.decodeIfPresent(Bool.self, forKey: .fromLiveAdapter) ?? true
     }
 
@@ -51,11 +51,11 @@ public struct SOHSnapshot: Identifiable, Codable, Sendable {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(id, forKey: .id)
         try container.encode(date, forKey: .date)
-        try container.encode(odometerKm, forKey: .odometerKm)
+        try container.encodeIfPresent(odometerKm, forKey: .odometerKm)
         try container.encode(sohPct, forKey: .sohPct)
         try container.encode(hxPct, forKey: .hxPct)
         try container.encode(ahr, forKey: .ahr)
-        try container.encode(packTempC, forKey: .packTempC)
+        try container.encodeIfPresent(packTempC, forKey: .packTempC)
         try container.encode(fromLiveAdapter, forKey: .fromLiveAdapter)
     }
 }
@@ -64,19 +64,19 @@ public struct TripRecord: Identifiable, Codable, Sendable {
     public let id: UUID
     public let startedAt: Date
     public let endedAt: Date
-    public let distanceKm: Double
+    public let distanceKm: Double?
     public let startSocPct: Double
     public let endSocPct: Double
     public let energyUsedKwh: Double?
     public let regenKwh: Double?
-    public let ambientTempC: Double
+    public let ambientTempC: Double?
     /// True when distance came from the kWh fallback rather than an odometer delta.
     public let distanceIsEstimated: Bool
     /// False for demo trips. Those trips stay in memory and are not written to the shared store.
     public let fromLiveAdapter: Bool
 
     public var whPerKm: Double? {
-        guard let energyUsedKwh, distanceKm > 0.05 else { return nil }
+        guard let energyUsedKwh, let distanceKm, distanceKm > 0.05 else { return nil }
         return ((energyUsedKwh * 1000.0) / distanceKm).rounded()
     }
 
@@ -84,12 +84,12 @@ public struct TripRecord: Identifiable, Codable, Sendable {
         id: UUID = UUID(),
         startedAt: Date,
         endedAt: Date,
-        distanceKm: Double,
+        distanceKm: Double?,
         startSocPct: Double,
         endSocPct: Double,
         energyUsedKwh: Double?,
         regenKwh: Double?,
-        ambientTempC: Double,
+        ambientTempC: Double?,
         distanceIsEstimated: Bool = false,
         fromLiveAdapter: Bool = true
     ) {
@@ -116,12 +116,12 @@ public struct TripRecord: Identifiable, Codable, Sendable {
         id = try container.decode(UUID.self, forKey: .id)
         startedAt = try container.decode(Date.self, forKey: .startedAt)
         endedAt = try container.decode(Date.self, forKey: .endedAt)
-        distanceKm = try container.decode(Double.self, forKey: .distanceKm)
+        distanceKm = try container.decodeIfPresent(Double.self, forKey: .distanceKm)
         startSocPct = try container.decode(Double.self, forKey: .startSocPct)
         endSocPct = try container.decode(Double.self, forKey: .endSocPct)
         energyUsedKwh = try container.decodeIfPresent(Double.self, forKey: .energyUsedKwh)
         regenKwh = try container.decodeIfPresent(Double.self, forKey: .regenKwh)
-        ambientTempC = try container.decode(Double.self, forKey: .ambientTempC)
+        ambientTempC = try container.decodeIfPresent(Double.self, forKey: .ambientTempC)
         distanceIsEstimated = try container.decodeIfPresent(Bool.self, forKey: .distanceIsEstimated) ?? false
         fromLiveAdapter = try container.decodeIfPresent(Bool.self, forKey: .fromLiveAdapter) ?? true
     }
@@ -131,12 +131,12 @@ public struct TripRecord: Identifiable, Codable, Sendable {
         try container.encode(id, forKey: .id)
         try container.encode(startedAt, forKey: .startedAt)
         try container.encode(endedAt, forKey: .endedAt)
-        try container.encode(distanceKm, forKey: .distanceKm)
+        try container.encodeIfPresent(distanceKm, forKey: .distanceKm)
         try container.encode(startSocPct, forKey: .startSocPct)
         try container.encode(endSocPct, forKey: .endSocPct)
         try container.encode(energyUsedKwh, forKey: .energyUsedKwh)
         try container.encode(regenKwh, forKey: .regenKwh)
-        try container.encode(ambientTempC, forKey: .ambientTempC)
+        try container.encodeIfPresent(ambientTempC, forKey: .ambientTempC)
         try container.encode(distanceIsEstimated, forKey: .distanceIsEstimated)
         try container.encode(fromLiveAdapter, forKey: .fromLiveAdapter)
     }
@@ -169,7 +169,7 @@ public enum TripClose {
         endRemainingKwh: Double?,
         startOdometerKm: Int?,
         endOdometerKm: Int?,
-        ambientTempC: Double,
+        ambientTempC: Double?,
         odometerAvailable: Bool
     ) -> Outcome {
         if startedInDemo != endingInDemo {
@@ -184,22 +184,25 @@ public enum TripClose {
             used = nil
             regen = nil
         }
-        let distance = TripMetrics.distanceKm(
-            startOdometerKm: startOdometerKm,
-            endOdometerKm: endOdometerKm,
-            energyUsedKwh: used ?? 0,
-            odometerAvailable: odometerAvailable && !startedInDemo
-        )
+        let measured: Double?
+        if odometerAvailable && !startedInDemo,
+           let start = startOdometerKm,
+           let end = endOdometerKm,
+           end >= start {
+            measured = (Double(end - start) * 10).rounded() / 10
+        } else {
+            measured = nil
+        }
         return .saved(TripRecord(
             startedAt: startedAt,
             endedAt: endedAt,
-            distanceKm: distance.distanceKm,
+            distanceKm: measured,
             startSocPct: startSocPct,
             endSocPct: endSocPct,
             energyUsedKwh: used,
             regenKwh: regen,
             ambientTempC: ambientTempC,
-            distanceIsEstimated: distance.isEstimated,
+            distanceIsEstimated: false,
             fromLiveAdapter: !startedInDemo
         ))
     }
@@ -265,7 +268,7 @@ public enum TelemetryExporter {
         var lines = ["started_at,ended_at,distance_km,start_soc_pct,end_soc_pct,energy_used_kwh,regen_kwh,wh_per_km,ambient_temp_c"]
         for t in trips {
             lines.append(
-                "\(iso.string(from: t.startedAt)),\(iso.string(from: t.endedAt)),\(String(format: "%.2f", t.distanceKm)),\(String(format: "%.1f", t.startSocPct)),\(String(format: "%.1f", t.endSocPct)),\(num(t.energyUsedKwh, "%.3f")),\(num(t.regenKwh, "%.3f")),\(num(t.whPerKm, "%.0f")),\(String(format: "%.1f", t.ambientTempC))"
+                "\(iso.string(from: t.startedAt)),\(iso.string(from: t.endedAt)),\(num(t.distanceKm, "%.2f")),\(String(format: "%.1f", t.startSocPct)),\(String(format: "%.1f", t.endSocPct)),\(num(t.energyUsedKwh, "%.3f")),\(num(t.regenKwh, "%.3f")),\(num(t.whPerKm, "%.0f")),\(num(t.ambientTempC, "%.1f"))"
             )
         }
         return lines.joined(separator: "\n")

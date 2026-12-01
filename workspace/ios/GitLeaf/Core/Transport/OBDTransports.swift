@@ -908,6 +908,7 @@ public final class GitLeafViewModel: ObservableObject {
     @Published public var temps: LeafThermistors?
     @Published public var tpms: LeafTPMS?
     @Published public var vcm: LeafVCMState?
+    @Published public var signals = DecodedVehicle()
     @Published public var dtcs: [DTCEntry] = []
     @Published public var dtcRead: DTCReadResult = .notRead
 
@@ -920,7 +921,6 @@ public final class GitLeafViewModel: ObservableObject {
     private var activeTripStartOdometer: Int?
     private var activeTripStartedInDemo = false
     private var hasLiveBattery = false
-    private var hasLiveOdometer = false
     private var pollTail: Task<Void, Never>?
 
     private let simulator = VirtualLeafTransport()
@@ -968,13 +968,13 @@ public final class GitLeafViewModel: ObservableObject {
         publish(store.temps, to: \.temps)
         publish(store.tpms, to: \.tpms)
         publish(store.vcm, to: \.vcm)
+        publish(store.signals, to: \.signals)
         publish(store.dtcs, to: \.dtcs)
         publish(store.dtcRead, to: \.dtcRead)
         let caption = CockpitDisplay.stateText(store.state)
         let banner = store.statusHint.map { "\(caption)\n\($0)" } ?? caption
         publish(banner, to: \.statusBanner)
         hasLiveBattery = CockpitStateMachine.countsAsLive(store.state)
-        hasLiveOdometer = store.vcm != nil && !store.demoEnabled
     }
 
     private func publish<T: Equatable>(_ value: T, to keyPath: ReferenceWritableKeyPath<GitLeafViewModel, T>) {
@@ -1009,25 +1009,25 @@ public final class GitLeafViewModel: ObservableObject {
     }
 
     public func logSOHSnapshot() {
-        let liveSample = cockpitState == .live
-        guard TelemetryPersistencePolicy.shouldPersistToHistory(
-            sourceIsLiveAdapter: liveSample,
-            realAdapterActive: isRealAdapterConnected
-        ), let battery, let soh = battery.sohPct, let hx = battery.hxPct, let vcm, let temps else {
-            statusBanner = "SOH history is recorded from a live adapter, not demo data."
-            return
-        }
-        let snap = SOHSnapshot(
-            odometerKm: hasLiveOdometer ? vcm.odometerKm : 0,
-            sohPct: soh,
-            hxPct: hx,
-            ahr: battery.ahr,
-            packTempC: temps.avgC,
-            fromLiveAdapter: true
+        let decision = SOHSnapshotPolicy.decide(
+            isLive: cockpitState == .live && !demoEnabled,
+            sohPct: battery?.sohPct,
+            hxPct: battery?.hxPct,
+            ahr: battery?.ahr,
+            packTempC: temps?.avgC,
+            odometerKm: signals.odometerKm
         )
-        sohHistory.append(snap)
-        persistHistory()
-        statusBanner = "SOH snapshot saved."
+        switch decision {
+        case .notLive:
+            store.notePollProblem(SOHSnapshotPolicy.notLiveMessage)
+        case .missingFields:
+            store.notePollProblem(SOHSnapshotPolicy.missingMessage)
+        case .saved(let snap):
+            sohHistory.append(snap)
+            persistHistory()
+            store.notePollProblem(SOHSnapshotPolicy.savedMessage)
+        }
+        syncStore()
     }
 
     public func toggleTripRecording() {
@@ -1038,7 +1038,7 @@ public final class GitLeafViewModel: ObservableObject {
             activeTripStartSoc = battery?.realSocPct ?? 0
             activeTripStartKwh = battery?.remainingKwh
             activeTripStartedInDemo = demoEnabled
-            activeTripStartOdometer = (!activeTripStartedInDemo && hasLiveOdometer) ? vcm?.odometerKm : nil
+            activeTripStartOdometer = (!activeTripStartedInDemo && signals.odometerKnown) ? signals.odometerKm : nil
             isRecordingTrip = true
         }
     }
@@ -1061,15 +1061,16 @@ public final class GitLeafViewModel: ObservableObject {
             startRemainingKwh: activeTripStartKwh,
             endRemainingKwh: battery.remainingKwh,
             startOdometerKm: activeTripStartOdometer,
-            endOdometerKm: vcm?.odometerKm,
-            ambientTempC: vcm?.ambientTempC ?? 0,
-            odometerAvailable: hasLiveOdometer && activeTripStartOdometer != nil
+            endOdometerKm: signals.odometerKm,
+            ambientTempC: signals.ambientTempC,
+            odometerAvailable: signals.odometerKnown && activeTripStartOdometer != nil
         )
         isRecordingTrip = false
         activeTripStartedInDemo = false
         switch outcome {
         case .discardMixedSources:
-            statusBanner = "Trip discarded so demo data is not mixed into live history."
+            store.notePollProblem("Trip discarded so demo data is not mixed into live history.")
+            syncStore()
         case .saved(let record):
             trips.insert(record, at: 0)
             if TelemetryPersistencePolicy.shouldPersistToHistory(
@@ -1101,8 +1102,8 @@ public final class GitLeafViewModel: ObservableObject {
 
     private func invalidateSimulatedVehicleState() {
         hasLiveBattery = false
-        hasLiveOdometer = false
-        vcm = LeafVCMState(speedKmh: 0, gear: "?", ambientTempC: 0, odometerKm: 0, climateKw: 0)
+        vcm = nil
+        signals = DecodedVehicle()
     }
 
     public func setDemoEnabled(_ enabled: Bool) async {
@@ -1520,30 +1521,26 @@ public final class GitLeafViewModel: ObservableObject {
 
     /// VCM speed, gear, and ambient (`0x797`), plus cluster odometer (`0x743`).
     private func pollVehicleState(on transport: OBDTransport) async -> Bool {
-        var gear = vcm?.gear ?? "?"
-        var speed = vcm?.speedKmh ?? 0
-        var ambient = vcm?.ambientTempC ?? 0
-        var odometer = vcm?.odometerKm ?? 0
-        let climate = vcm?.climateKw ?? 0
+        var decoded = DecodedVehicle()
         var updated = false
 
         if await selectECU(transport, header: "797") {
             if let raw = await queryISO(transport, LeafVehicleQuery.gear),
                let bytes = try? assembler.assemble(rawELMResponse: raw, expectedRxID: LeafVehicleQuery.vcmRxID),
-               let decoded = LeafCANParser.decodeVCMGear(bytes) {
-                gear = decoded
+               let gear = LeafCANParser.decodeVCMGear(bytes) {
+                decoded.gear = gear
                 updated = true
             }
             if let raw = await queryISO(transport, LeafVehicleQuery.speed),
                let bytes = try? assembler.assemble(rawELMResponse: raw, expectedRxID: LeafVehicleQuery.vcmRxID),
-               let decoded = LeafCANParser.decodeVCMSpeedKmh(bytes) {
-                speed = decoded
+               let speed = LeafCANParser.decodeVCMSpeedKmh(bytes) {
+                decoded.speedKmh = speed
                 updated = true
             }
             if let raw = await queryISO(transport, LeafVehicleQuery.ambient),
                let bytes = try? assembler.assemble(rawELMResponse: raw, expectedRxID: LeafVehicleQuery.vcmRxID),
-               let decoded = LeafCANParser.decodeVCMAmbientC(bytes) {
-                ambient = decoded
+               let ambient = LeafCANParser.decodeVCMAmbientC(bytes) {
+                decoded.ambientTempC = ambient
                 updated = true
             }
         }
@@ -1551,20 +1548,13 @@ public final class GitLeafViewModel: ObservableObject {
         if await selectECU(transport, header: "743"),
            let raw = await queryISO(transport, LeafVehicleQuery.odometer),
            let bytes = try? assembler.assemble(rawELMResponse: raw, expectedRxID: LeafVehicleQuery.meterRxID),
-           let decoded = LeafCANParser.decodeOdometerKm(bytes) {
-            odometer = decoded
-            hasLiveOdometer = true
+           let kilometers = LeafCANParser.decodeOdometerKm(bytes) {
+            decoded.odometerKm = kilometers
             updated = true
         }
 
         if updated {
-            store.applyVCM(LeafVCMState(
-                speedKmh: speed,
-                gear: gear,
-                ambientTempC: ambient,
-                odometerKm: odometer,
-                climateKw: climate
-            ))
+            store.mergeVehicle(decoded)
         }
         return updated
     }

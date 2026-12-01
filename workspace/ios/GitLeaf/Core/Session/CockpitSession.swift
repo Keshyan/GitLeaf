@@ -367,6 +367,7 @@ public final class TelemetryStore {
     public private(set) var temps: LeafThermistors?
     public private(set) var tpms: LeafTPMS?
     public private(set) var vcm: LeafVCMState?
+    public private(set) var signals = DecodedVehicle()
     public private(set) var dtcs: [DTCEntry] = []
     public private(set) var dtcRead: DTCReadResult = .notRead
     public private(set) var consecutiveFailures = 0
@@ -570,6 +571,29 @@ public final class TelemetryStore {
     public func applyVCM(_ value: LeafVCMState, now: Date = Date()) {
         guard !demoEnabled else { return }
         vcm = value
+        signals = DecodedVehicle(
+            gear: value.gear,
+            speedKmh: value.speedKmh,
+            ambientTempC: value.ambientTempC,
+            odometerKm: value.odometerKm
+        )
+    }
+
+    public func mergeVehicle(_ decoded: DecodedVehicle) {
+        guard !demoEnabled else { return }
+        signals = VCMMerge.merge(previous: signals, decoded: decoded)
+        if let gear = signals.gear,
+           let speed = signals.speedKmh,
+           let ambient = signals.ambientTempC,
+           let odometer = signals.odometerKm {
+            vcm = LeafVCMState(
+                speedKmh: speed,
+                gear: gear,
+                ambientTempC: ambient,
+                odometerKm: odometer,
+                climateKw: 0
+            )
+        }
     }
 
     public func replaceDemo(
@@ -587,6 +611,12 @@ public final class TelemetryStore {
         self.temps = temps
         self.tpms = tpms
         self.vcm = vcm
+        signals = DecodedVehicle(
+            gear: vcm.gear,
+            speedKmh: vcm.speedKmh,
+            ambientTempC: vcm.ambientTempC,
+            odometerKm: vcm.odometerKm
+        )
         self.dtcs = dtcs
         dtcRead = dtcs.isEmpty ? .positiveNone : .positive(dtcs)
         lastDecodeAt = now
@@ -691,6 +721,7 @@ public final class TelemetryStore {
         temps = nil
         tpms = nil
         vcm = nil
+        signals = DecodedVehicle()
         dtcs = []
         dtcRead = .notRead
         hasFreshBatteryDecode = false
