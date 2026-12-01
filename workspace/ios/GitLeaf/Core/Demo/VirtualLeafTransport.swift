@@ -42,13 +42,13 @@ public enum DemoFingerprint {
         let kwh = DemoLeafSnapshot.remainingKwh(gids: gids, whPerGid: 77.5)
         return battery.realSocPct == DemoLeafSnapshot.realSocPct
             && battery.dashSocPct == DemoLeafSnapshot.dashSocPct
-            && battery.gids == gids
-            && battery.remainingKwh == kwh
+            && (battery.gids == nil || battery.gids == gids)
+            && (battery.remainingKwh == nil || battery.remainingKwh == kwh)
             && battery.powerKw == DemoLeafSnapshot.powerKw
             && battery.packVoltageV == DemoLeafSnapshot.packVoltageV
             && battery.packCurrentA == DemoLeafSnapshot.packCurrentA
-            && battery.sohPct == DemoLeafSnapshot.sohPct
-            && battery.hxPct == DemoLeafSnapshot.hxPct
+            && (battery.sohPct == nil || battery.sohPct == DemoLeafSnapshot.sohPct)
+            && (battery.hxPct == nil || battery.hxPct == DemoLeafSnapshot.hxPct)
             && battery.ahr == DemoLeafSnapshot.ahr
     }
 

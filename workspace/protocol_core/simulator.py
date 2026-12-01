@@ -95,34 +95,33 @@ class VirtualLeafOBDAdapter:
 
     def _build_lbc_group1(self) -> bytes:
         profile = PACK_PROFILES[self.generation]
-        buf = bytearray(40)
+        if self.generation in (LeafGeneration.ZE1_40, LeafGeneration.ZE1_62):
+            length = 0x35
+            ze1 = True
+        elif self.generation == LeafGeneration.ZE0_24:
+            length = 0x29
+            ze1 = False
+        else:
+            length = 0x2B
+            ze1 = False
+        buf = bytearray(length)
         buf[0] = 0x61
         buf[1] = 0x01
-
-        # Signed 32-bit pack current in 1/1024 A
         cur_raw = int(round(self.pack_current_a * 1024))
         if cur_raw < 0:
             cur_raw += 0x100000000
         buf[2:6] = cur_raw.to_bytes(4, "big")
-
-        # Pack voltage in 0.01 V
-        volt_raw = int(round(self.pack_voltage_v * 100))
-        buf[18:20] = volt_raw.to_bytes(2, "big")
-
-        # Hx (0.01 %), Real SoC (0.0001 %), Ahr (0.0001 Ah)
-        buf[24:26] = int(round(self.hx_pct * 100)).to_bytes(2, "big")
+        buf[20:22] = int(round(self.pack_voltage_v * 100)).to_bytes(2, "big")
         soc_raw = int(round(self.real_soc_pct * 10000))
-        buf[26:29] = soc_raw.to_bytes(3, "big")
-
         nominal_ahr = (profile.nominal_kwh * 1000.0) / 360.0
         ahr_raw = int(round(nominal_ahr * (self.soh_pct / 100.0) * 10000))
-        buf[29:32] = ahr_raw.to_bytes(3, "big")
-
-        buf[32:34] = int(round(self.soh_pct * 100)).to_bytes(2, "big")
-        gids = int(round(profile.max_gids * (self.real_soc_pct / 100.0) * (self.soh_pct / 100.0)))
-        buf[34:36] = gids.to_bytes(2, "big")
-        buf[36:38] = (47).to_bytes(2, "big")    # QC count
-        buf[38:40] = (812).to_bytes(2, "big")   # L1/L2 count
+        if ze1:
+            buf[33:36] = soc_raw.to_bytes(3, "big")
+            buf[37:40] = ahr_raw.to_bytes(3, "big")
+        else:
+            buf[28:30] = int(round(self.hx_pct * 100)).to_bytes(2, "big")
+            buf[31:34] = soc_raw.to_bytes(3, "big")
+            buf[35:38] = ahr_raw.to_bytes(3, "big")
         return bytes(buf)
 
     def _build_lbc_group2(self) -> bytes:
@@ -152,13 +151,9 @@ class VirtualLeafOBDAdapter:
         return bytes(buf)
 
     def _build_lbc_group61(self) -> bytes:
-        profile = PACK_PROFILES[self.generation]
         buf = bytearray([0x61, 0x61])
+        buf.extend(int(round(self.hx_pct * 100)).to_bytes(2, "big"))
         buf.extend(int(round(self.soh_pct * 100)).to_bytes(2, "big"))
-        gids = int(round(profile.max_gids * (self.real_soc_pct / 100.0) * (self.soh_pct / 100.0)))
-        buf.extend(gids.to_bytes(2, "big"))
-        usable_kwh = (gids * profile.wh_per_gid) / 1000.0
-        buf.extend(int(round(usable_kwh * 100)).to_bytes(2, "big"))
         return bytes(buf)
 
     def _build_vcm_gear(self) -> bytes:

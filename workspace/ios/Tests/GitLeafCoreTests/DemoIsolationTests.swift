@@ -32,15 +32,7 @@ final class DemoIsolationTests: XCTestCase {
         store.markReady()
         store.ingest(result: .success("7BB 06 61 0E 90 91 8E 7C 00\r>"))
         XCTAssertNotEqual(store.state, .live)
-        store.ingest(result: .success("""
-        7BB 10 28 61 01 00 00 0C 00
-        7BB 21 00 00 00 00 00 00 00
-        7BB 22 00 00 00 00 00 88 B8
-        7BB 23 00 00 00 00 1B 58 07
-        7BB 24 A1 20 0C 35 00 23 8C
-        7BB 25 00 C8 00 00 00 00 00
-        >
-        """))
+        store.ingest(result: .success(LeafCaptures.ze1Spaced))
         XCTAssertEqual(store.state, .live)
         XCTAssertNotEqual(store.battery?.realSocPct, DemoLeafSnapshot.realSocPct)
         store.disconnect()

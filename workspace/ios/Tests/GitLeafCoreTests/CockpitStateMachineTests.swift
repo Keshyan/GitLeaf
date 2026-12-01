@@ -78,7 +78,6 @@ final class CockpitStateMachineTests: XCTestCase {
         store.beginInitialize()
         store.markReady()
         let snap = VirtualLeafTransport().sampleSnapshot(generation: .ze1_40)
-        store.updateBattery(snap.0)
         store.applyTemps(snap.2)
         store.applyVCM(snap.4)
         store.ingest(result: .success("7BB 06 61 0E 7C 7D 7E 7C 00\r>"))

@@ -45,5 +45,9 @@ struct MainTabView: View {
             AdapterGarageView()
                 .tabItem { Label("Adapter", systemImage: "antenna.radiowaves.left.and.right") }
         }
+        .sheet(isPresented: $vm.showLog) {
+            AdapterLogView()
+                .environmentObject(vm)
+        }
     }
 }

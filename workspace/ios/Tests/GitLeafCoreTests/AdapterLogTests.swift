@@ -4,6 +4,7 @@ import XCTest
 final class AdapterLogTests: XCTestCase {
     func testRingCapsByLinesAndBytesAndTruncates() {
         var log = AdapterLog()
+        log.finishPreamble()
         for index in 0..<600 {
             log.append(kind: .tx, text: "line \(index)", now: Date(timeIntervalSince1970: Double(index)))
         }
@@ -12,7 +13,22 @@ final class AdapterLogTests: XCTestCase {
 
         var wide = AdapterLog()
         wide.append(kind: .rx, text: String(repeating: "A", count: 400), now: Date())
-        XCTAssertEqual(wide.entries.first?.text.count, AdapterLog.maxLineLength)
+        XCTAssertEqual(wide.entries.first?.text.count, 400)
+    }
+
+    func testAppendsStayCheapAndPreambleSurvivesTheRing() {
+        var log = AdapterLog()
+        log.append(kind: .ble, text: "Scan start filter FFF0", now: Date(timeIntervalSince1970: 1))
+        log.append(kind: .evt, text: "ATZ", now: Date(timeIntervalSince1970: 2))
+        log.finishPreamble()
+        let started = Date()
+        for index in 0..<5_000 {
+            log.append(kind: .tx, text: "02 21 01 \(index)", now: Date(timeIntervalSince1970: 3 + Double(index)))
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(started), 0.5)
+        XCTAssertLessThanOrEqual(log.entries.count, AdapterLog.maxPreambleLines + AdapterLog.maxLines)
+        XCTAssertTrue(log.rendered().contains("Scan start filter FFF0"))
+        XCTAssertTrue(log.rendered().contains("ATZ"))
     }
 
     func testRedactionPatterns() {

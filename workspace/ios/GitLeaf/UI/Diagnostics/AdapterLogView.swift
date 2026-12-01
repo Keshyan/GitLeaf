@@ -46,8 +46,9 @@ struct AdapterLogView: View {
                     }
                     ToolbarItemGroup(placement: .primaryAction) {
                         Button("Copy") { copy() }
+                        Button("Share") { exportURL = vm.exportLogURL(redactAdapterName: redactAdapterName) }
                         if let exportURL {
-                            ShareLink(item: exportURL) { Text("Share") }
+                            ShareLink(item: exportURL) { Text("Send file") }
                         }
                         Button("Clear") { vm.clearAdapterLog() }
                     }
@@ -57,9 +58,7 @@ struct AdapterLogView: View {
                     }
                 }
             }
-            .onAppear { refreshExport() }
-            .onChange(of: redactAdapterName) { _, _ in refreshExport() }
-            .onChange(of: vm.rawLogText) { _, _ in refreshExport() }
+            .onChange(of: redactAdapterName) { _, _ in exportURL = nil }
         }
     }
 
@@ -91,9 +90,5 @@ struct AdapterLogView: View {
 
     private func copy() {
         UIPasteboard.general.string = header + "\n\n" + bodyText
-    }
-
-    private func refreshExport() {
-        exportURL = vm.exportLogURL(redactAdapterName: redactAdapterName)
     }
 }

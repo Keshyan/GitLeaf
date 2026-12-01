@@ -221,6 +221,8 @@ public enum CockpitDisplay {
         let dashLine: String
         if let dash = readings.dashSocPct, let gids = readings.gids {
             dashLine = String(format: "Dash %.1f%% • %d GIDs", dash, gids)
+        } else if let dash = readings.dashSocPct {
+            dashLine = String(format: "Dash %.1f%%", dash)
         } else {
             dashLine = caption
         }
@@ -285,6 +287,7 @@ public enum AdapterReply: Sendable {
     case timeout
     case noData
     case garbage
+    case notReady
     case battery(LeafBatterySummary)
     case tpms(LeafTPMS)
 }
@@ -303,7 +306,11 @@ public enum AdapterReplyClassifier {
                     return .battery(summary)
                 }
                 if let payload = try? ISOTPAssembler().assemble(frames: frames),
-                   payload.count >= 6, payload[0] == 0x61,
+                   payload.count >= 2, payload[0] == 0x61, payload[1] == 0x01,
+                   LeafCANParser.group1Layout(length: payload.count) == nil {
+                    return .notReady
+                }
+                if let payload = try? ISOTPAssembler().assemble(frames: frames),
                    let pressures = LeafCANParser.decodeTPMS(payload) {
                     return .tpms(pressures)
                 }
@@ -345,6 +352,8 @@ public final class TelemetryStore {
     public private(set) var lastAT1: String = ""
     /// Set only by a group-1 battery decode that is not the demo snapshot.
     private var hasFreshBatteryDecode = false
+    /// True only after group 1 decoded during the poll that is in progress.
+    public private(set) var group1ThisPoll = false
 
     public init(savedAdapterID: String? = nil) {
         selectedAdapterID = AdapterSelectionStore.initialID(saved: savedAdapterID)
@@ -447,6 +456,11 @@ public final class TelemetryStore {
             consecutiveFailures += 1
             sawNoData = false
             sawParseError = true
+        case .notReady:
+            if !hasFreshBatteryDecode {
+                sawNoData = true
+                sawParseError = false
+            }
         case .battery(let summary):
             acceptBattery(summary, now: now)
             return
@@ -456,10 +470,31 @@ public final class TelemetryStore {
         recompute(now: now)
     }
 
-    public func updateBattery(_ summary: LeafBatterySummary, now: Date = Date()) {
-        guard !demoEnabled else { return }
-        guard hasFreshBatteryDecode else { return }
-        acceptBattery(summary, now: now)
+    public func beginPoll() {
+        group1ThisPoll = false
+    }
+
+    /// Group `61` health. It does not refresh `lastDecodeAt` or the failure count.
+    public func mergeGroup61(hxPct: Double, sohPct: Double) {
+        guard !demoEnabled, group1ThisPoll, let current = battery else { return }
+        battery = LeafBatterySummary(
+            packVoltageV: current.packVoltageV,
+            packCurrentA: current.packCurrentA,
+            powerKw: current.powerKw,
+            hxPct: hxPct,
+            realSocPct: current.realSocPct,
+            dashSocPct: current.dashSocPct,
+            ahr: current.ahr,
+            sohPct: sohPct,
+            gids: current.gids,
+            remainingKwh: current.remainingKwh,
+            qcCount: current.qcCount,
+            l1L2Count: current.l1L2Count
+        )
+    }
+
+    public func tick(now: Date = Date()) {
+        recompute(now: now)
     }
 
     public func applyCells(_ pack: LeafCellPack, now: Date = Date()) {
@@ -504,7 +539,7 @@ public final class TelemetryStore {
     }
 
     public func readings(generation: LeafGeneration) -> CockpitReadings {
-        let range = battery.map { LeafCANParser.estimateRangeKm(remainingKwh: $0.remainingKwh) }
+        let range = battery?.remainingKwh.map { LeafCANParser.estimateRangeKm(remainingKwh: $0) }
         return CockpitReadings(
             realSocPct: battery?.realSocPct,
             dashSocPct: battery?.dashSocPct,
@@ -542,6 +577,7 @@ public final class TelemetryStore {
         }
         battery = summary
         hasFreshBatteryDecode = true
+        group1ThisPoll = true
         consecutiveFailures = 0
         lastDecodeAt = now
         sawNoData = false
@@ -558,6 +594,7 @@ public final class TelemetryStore {
         vcm = nil
         dtcs = []
         hasFreshBatteryDecode = false
+        group1ThisPoll = false
     }
 
     private func recompute(now: Date = Date()) {
@@ -583,6 +620,21 @@ public enum LiveDisplayPolicy {
             hasDecodedLiveBattery: hasDecodedLiveBattery,
             demoTransportActive: demoTransportActive
         ))
+    }
+}
+
+public enum BLESelectionPolicy {
+    public enum Decision: Equatable, Sendable {
+        case connect
+        case listOnly
+        case ignore
+    }
+
+    /// A widened scan never connects by itself. The user picks from the list.
+    public static func decide(matched: Bool, scanAll: Bool) -> Decision {
+        if scanAll { return .listOnly }
+        if matched { return .connect }
+        return .ignore
     }
 }
 

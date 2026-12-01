@@ -195,15 +195,44 @@ public struct LeafBatterySummary: Sendable {
     public let packVoltageV: Double
     public let packCurrentA: Double
     public let powerKw: Double
-    public let hxPct: Double
+    public let hxPct: Double?
     public let realSocPct: Double
     public let dashSocPct: Double
     public let ahr: Double
-    public let sohPct: Double
-    public let gids: Int
-    public let remainingKwh: Double
-    public let qcCount: Int
-    public let l1L2Count: Int
+    /// Absent until a verified PID supplies it. The cockpit shows "—" for nil.
+    public let sohPct: Double?
+    public let gids: Int?
+    public let remainingKwh: Double?
+    public let qcCount: Int?
+    public let l1L2Count: Int?
+
+    public init(
+        packVoltageV: Double,
+        packCurrentA: Double,
+        powerKw: Double,
+        hxPct: Double?,
+        realSocPct: Double,
+        dashSocPct: Double,
+        ahr: Double,
+        sohPct: Double?,
+        gids: Int?,
+        remainingKwh: Double?,
+        qcCount: Int?,
+        l1L2Count: Int?
+    ) {
+        self.packVoltageV = packVoltageV
+        self.packCurrentA = packCurrentA
+        self.powerKw = powerKw
+        self.hxPct = hxPct
+        self.realSocPct = realSocPct
+        self.dashSocPct = dashSocPct
+        self.ahr = ahr
+        self.sohPct = sohPct
+        self.gids = gids
+        self.remainingKwh = remainingKwh
+        self.qcCount = qcCount
+        self.l1L2Count = l1L2Count
+    }
 }
 
 public struct LeafCellPack: Sendable {

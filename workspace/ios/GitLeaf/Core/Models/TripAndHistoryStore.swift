@@ -216,7 +216,7 @@ public enum TelemetryExporter {
         let payload: [String: Any] = [
             "utc": Int(Date().timeIntervalSince1970),
             "soc": battery.realSocPct,
-            "soh": battery.sohPct,
+            "soh": battery.sohPct ?? 0,
             "power": battery.powerKw,
             "speed": vcm.speedKmh,
             "is_charging": battery.powerKw < -1.0 && vcm.gear.uppercased() == "P",

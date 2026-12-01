@@ -20,31 +20,68 @@ public struct AdapterLogEntry: Equatable, Sendable {
     }
 }
 
-/// Ring buffer of adapter traffic. It is not cleared when the user reconnects.
+/// Ring buffer of adapter traffic. BLE and setup lines stay in a preamble the poll ring cannot evict.
 public struct AdapterLog: Equatable, Sendable {
     public static let maxLines = 500
     public static let maxBytes = 64 * 1024
-    public static let maxLineLength = 200
+    public static let maxPreambleLines = 200
 
-    public private(set) var entries: [AdapterLogEntry] = []
+    private struct Stored: Equatable, Sendable {
+        var time: Date
+        var kind: AdapterLogKind
+        var text: String
+        var bytes: Int
+    }
+
+    private var preamble: [Stored] = []
+    private var ring: [Stored] = []
+    private var ringBytes = 0
+    private var lastPreambleTime: Date?
+    private var lastRingTime: Date?
+    public private(set) var collectingPreamble = true
 
     public init() {}
 
+    public var entries: [AdapterLogEntry] {
+        (preamble + ring).map { AdapterLogEntry(time: $0.time, kind: $0.kind, text: $0.text) }
+    }
+
     public mutating func append(kind: AdapterLogKind, text: String, now: Date = Date()) {
-        let clipped = Self.clip(text)
-        entries.append(AdapterLogEntry(time: now, kind: kind, text: clipped))
-        trim()
+        let flat = text
+            .replacingOccurrences(of: "\r", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let previous = collectingPreamble ? lastPreambleTime : lastRingTime
+        let line = Self.format(time: now, previous: previous, kind: kind, text: flat)
+        let stored = Stored(time: now, kind: kind, text: flat, bytes: line.utf8.count + 1)
+        if collectingPreamble {
+            preamble.append(stored)
+            lastPreambleTime = now
+            if preamble.count > Self.maxPreambleLines {
+                preamble.removeFirst(preamble.count - Self.maxPreambleLines)
+            }
+        } else {
+            ring.append(stored)
+            ringBytes += stored.bytes
+            lastRingTime = now
+            trimRing()
+        }
+    }
+
+    public mutating func finishPreamble() {
+        collectingPreamble = false
     }
 
     public mutating func markConnectAttempt(_ number: Int, now: Date = Date()) {
+        collectingPreamble = true
         append(kind: .evt, text: "=== CONNECT ATTEMPT \(number) ===", now: now)
     }
 
     public func rendered(redactor: LogRedactor = LogRedactor()) -> String {
         var lines: [String] = []
         var previous: Date?
-        for entry in entries {
-            lines.append(Self.format(entry: entry, previous: previous, redactor: redactor))
+        for entry in preamble + ring {
+            lines.append(Self.format(time: entry.time, previous: previous, kind: entry.kind, text: redactor.redact(entry.text)))
             previous = entry.time
         }
         return lines.joined(separator: "\n")
@@ -55,35 +92,25 @@ public struct AdapterLog: Equatable, Sendable {
         return all.suffix(count).joined(separator: "\n")
     }
 
-    public static func clip(_ text: String) -> String {
-        let flat = text
-            .replacingOccurrences(of: "\r", with: " ")
-            .replacingOccurrences(of: "\n", with: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        if flat.count <= maxLineLength { return flat }
-        return String(flat.prefix(maxLineLength))
-    }
-
-    private mutating func trim() {
-        if entries.count > Self.maxLines {
-            entries.removeFirst(entries.count - Self.maxLines)
+    private mutating func trimRing() {
+        while ring.count > Self.maxLines {
+            ringBytes -= ring.removeFirst().bytes
         }
-        while renderedByteCount > Self.maxBytes && entries.count > 1 {
-            entries.removeFirst()
+        while ringBytes > Self.maxBytes && ring.count > 1 {
+            ringBytes -= ring.removeFirst().bytes
         }
     }
 
-    private var renderedByteCount: Int {
-        rendered().utf8.count
+    static func format(time: Date, previous: Date?, kind: AdapterLogKind, text: String) -> String {
+        let delta = previous.map { Int((time.timeIntervalSince($0) * 1000).rounded()) } ?? 0
+        return "\(stamp(time)) +\(delta)ms \(kind.rawValue) \(text)"
     }
 
-    static func format(entry: AdapterLogEntry, previous: Date?, redactor: LogRedactor) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "HH:mm:ss.SSS"
-        let delta = previous.map { Int((entry.time.timeIntervalSince($0) * 1000).rounded()) } ?? 0
-        let body = redactor.redact(entry.text)
-        return "\(formatter.string(from: entry.time)) +\(delta)ms \(entry.kind.rawValue) \(body)"
+    static func stamp(_ date: Date) -> String {
+        let parts = Calendar(identifier: .gregorian).dateComponents(in: TimeZone.current, from: date)
+        let ms = Int((date.timeIntervalSince1970.truncatingRemainder(dividingBy: 1) * 1000).rounded())
+        let clamped = min(999, max(0, ms))
+        return String(format: "%02d:%02d:%02d.%03d", parts.hour ?? 0, parts.minute ?? 0, parts.second ?? 0, clamped)
     }
 }
 
@@ -98,12 +125,14 @@ public struct LogRedactor: Equatable, Sendable {
 
     public func redact(_ text: String) -> String {
         var output = text
-        output = Self.replaceUUIDs(output)
-        output = Self.replace(output, pattern: "\\b[A-HJ-NPR-Z0-9]{17}\\b", with: "[VIN]")
-        output = Self.replace(output, pattern: "-?\\d{1,3}\\.\\d+\\s*,\\s*-?\\d{1,3}\\.\\d+", with: "[ADDR]")
-        output = Self.replace(output, pattern: "\\b(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\\b", with: "[ADDR]")
-        output = Self.replace(output, pattern: "\\b[0-9A-Fa-f]{12}\\b", with: "[ADDR]")
-        output = Self.replace(output, pattern: "\\b[0-9A-Fa-f]{6}\\b", with: "[ADDR]")
+        output = Self.replace(output, regex: Self.uuid, transform: { token in
+            String(token.prefix(4)) + "…"
+        })
+        output = Self.substitute(output, regex: Self.vin, with: "[VIN]")
+        output = Self.substitute(output, regex: Self.latLon, with: "[ADDR]")
+        output = Self.substitute(output, regex: Self.colonMAC, with: "[ADDR]")
+        output = Self.substitute(output, regex: Self.hex12, with: "[ADDR]")
+        output = Self.substitute(output, regex: Self.hex6, with: "[ADDR]")
         if redactAdapterName {
             let name = adapterName.trimmingCharacters(in: .whitespacesAndNewlines)
             if name.count >= 3 {
@@ -113,26 +142,27 @@ public struct LogRedactor: Equatable, Sendable {
         return output
     }
 
-    private static func replaceUUIDs(_ text: String) -> String {
-        guard let regex = try? NSRegularExpression(pattern: "\\b[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\\b") else {
-            return text
-        }
+    private static let uuid = try! NSRegularExpression(pattern: "\\b[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\\b")
+    private static let vin = try! NSRegularExpression(pattern: "\\b[A-HJ-NPR-Z0-9]{17}\\b")
+    private static let latLon = try! NSRegularExpression(pattern: "-?\\d{1,3}\\.\\d+\\s*,\\s*-?\\d{1,3}\\.\\d+")
+    private static let colonMAC = try! NSRegularExpression(pattern: "\\b(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\\b")
+    private static let hex12 = try! NSRegularExpression(pattern: "\\b[0-9A-Fa-f]{12}\\b")
+    private static let hex6 = try! NSRegularExpression(pattern: "\\b[0-9A-Fa-f]{6}\\b")
+
+    private static func substitute(_ text: String, regex: NSRegularExpression, with replacement: String) -> String {
+        let range = NSRange(text.startIndex..., in: text)
+        return regex.stringByReplacingMatches(in: text, range: range, withTemplate: replacement)
+    }
+
+    private static func replace(_ text: String, regex: NSRegularExpression, transform: (String) -> String) -> String {
         let range = NSRange(text.startIndex..., in: text)
         let matches = regex.matches(in: text, range: range).reversed()
         var output = text
         for match in matches {
             guard let swiftRange = Range(match.range, in: output) else { continue }
-            let token = String(output[swiftRange])
-            let prefix = String(token.prefix(4))
-            output.replaceSubrange(swiftRange, with: prefix + "…")
+            output.replaceSubrange(swiftRange, with: transform(String(output[swiftRange])))
         }
         return output
-    }
-
-    private static func replace(_ text: String, pattern: String, with replacement: String) -> String {
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return text }
-        let range = NSRange(text.startIndex..., in: text)
-        return regex.stringByReplacingMatches(in: text, range: range, withTemplate: replacement)
     }
 }
 

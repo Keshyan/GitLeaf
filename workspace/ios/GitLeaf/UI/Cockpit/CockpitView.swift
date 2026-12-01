@@ -95,10 +95,6 @@ struct CockpitView: View {
                     Button("Log") { vm.showLog = true }
                 }
             }
-            .sheet(isPresented: $vm.showLog) {
-                AdapterLogView()
-                    .environmentObject(vm)
-            }
         }
     }
 

@@ -58,8 +58,8 @@ struct BatteryLabView: View {
 
                     // Charge Counters & Thermistors
                     HStack(spacing: 12) {
-                        MetricCard(title: "QUICK CHARGES", value: "\(battery.qcCount)", sub: "CHAdeMO DC Fast", accent: .yellow)
-                        MetricCard(title: "L1 / L2 CHARGES", value: "\(battery.l1L2Count)", sub: "AC Home / Public", accent: .green)
+                        MetricCard(title: "QUICK CHARGES", value: battery.qcCount.map(String.init) ?? "—", sub: "CHAdeMO DC Fast", accent: .yellow)
+                        MetricCard(title: "L1 / L2 CHARGES", value: battery.l1L2Count.map(String.init) ?? "—", sub: "AC Home / Public", accent: .green)
                     }
                     }
 

@@ -114,15 +114,16 @@ def test_05_all_leaf_generations_lbc_group1_decoding(generation: LeafGeneration)
     payload = ISOTPAssembler().assemble_raw(sim.send_command("21 01"), expected_rx_id=0x7BB)
     summary = decode_lbc_group1(payload, generation=generation)
 
-    profile = PACK_PROFILES[generation]
-    expected_gids = int(round(profile.max_gids * 0.80 * 0.92))
-    assert summary.gids == expected_gids
+    assert summary.gids is None
+    assert summary.soh_pct is None
     assert summary.real_soc_pct == pytest.approx(80.0, abs=0.05)
-    assert summary.soh_pct == pytest.approx(92.0, abs=0.05)
+    assert summary.pack_voltage_v == pytest.approx(380.0, abs=0.05)
     assert summary.pack_current_a == pytest.approx(-15.0, abs=0.05)
     assert summary.power_kw == pytest.approx(-5.7, abs=0.05)
-    assert summary.qc_count == 47
-    assert summary.l1_l2_count == 812
+    if generation in (LeafGeneration.ZE1_40, LeafGeneration.ZE1_62):
+        assert summary.hx_pct is None
+    else:
+        assert summary.hx_pct == pytest.approx(84.2, abs=0.05)
 
 
 def test_06_lbc_thermistors_shunts_and_ze1_group61():
@@ -141,8 +142,8 @@ def test_06_lbc_thermistors_shunts_and_ze1_group61():
     assert sum(shunts) == 6  # 3 modules * 2 bits (0x05)
 
     g61 = decode_lbc_group61_ze1(asm.assemble_raw(sim.send_command("21 61"), expected_rx_id=0x7BB))
+    assert g61["hx_pct"] == pytest.approx(84.2, abs=0.05)
     assert g61["soh_pct"] == pytest.approx(89.4, abs=0.05)
-    assert g61["gids"] > 450
 
 
 def test_07_tpms_and_uds_dtc_scan_and_clear_workflow():

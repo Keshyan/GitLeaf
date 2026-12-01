@@ -42,6 +42,29 @@ struct AdapterGarageView: View {
 
                 if vm.demoEnabled { DemoModeBanner() }
                 Toggle("Not listed? Scan all Bluetooth devices", isOn: $vm.scanAllBluetooth)
+                if !vm.nearbyDevices.isEmpty {
+                    Section("Nearby Bluetooth devices") {
+                        ForEach(vm.nearbyDevices) { device in
+                            Button {
+                                vm.connectDiscovered(device.id)
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(device.name)
+                                            .font(.subheadline.weight(.semibold))
+                                        Text(device.matched ? "Known adapter" : "Tap to connect this device")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Text("\(device.rssi)")
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
                 Toggle("Demo mode", isOn: Binding(
                     get: { vm.demoEnabled },
                     set: { enabled in Task { await vm.setDemoEnabled(enabled) } }
@@ -117,10 +140,6 @@ struct AdapterGarageView: View {
                 ToolbarItem(placement: .primaryAction) {
                     Button("Log") { vm.showLog = true }
                 }
-            }
-            .sheet(isPresented: $vm.showLog) {
-                AdapterLogView()
-                    .environmentObject(vm)
             }
         }
     }

@@ -46,6 +46,14 @@ public struct ISOTPAssembler: Sendable {
             if tokens.count >= 2, tokens[0].count == 3, let parsedID = UInt16(tokens[0], radix: 16) {
                 arbID = parsedID
                 hexPayload = tokens.dropFirst().joined()
+            } else if tokens.count == 1,
+                      tokens[0].count > 3,
+                      tokens[0].count % 2 == 1,
+                      Self.isHex(tokens[0]) {
+                // Compact ATH1+ATS0 line: `7BB10356101FFFFFC18`.
+                let token = tokens[0]
+                arbID = UInt16(token.prefix(3), radix: 16)
+                hexPayload = String(token.dropFirst(3))
             } else {
                 hexPayload = tokens.joined()
             }
@@ -121,6 +129,10 @@ public struct ISOTPAssembler: Sendable {
         throw ISOTPError.invalidPCI(first[0])
     }
 
+    private static func isHex(_ text: String) -> Bool {
+        !text.isEmpty && text.allSatisfy { $0.isHexDigit }
+    }
+
     private func hexToBytes(_ hex: String) -> [UInt8]? {
         guard hex.count % 2 == 0 else { return nil }
         var bytes: [UInt8] = []
@@ -160,66 +172,122 @@ public enum LeafCANParser {
         "U1000": ("CAN Communication Bus Timeout", "WARNING")
     ]
 
+    public enum LBCGroup1Layout: String, Sendable {
+        case ze0 = "ZE0"
+        case aze0 = "AZE0"
+        case ze1 = "ZE1"
+    }
+
+    /// `0x29` ZE0, `0x2B` AZE0, `0x35` ZE1. `0x2C` and every other length are not a live layout.
+    public static func group1Layout(length: Int) -> LBCGroup1Layout? {
+        switch length {
+        case 0x29: return .ze0
+        case 0x2B: return .aze0
+        case 0x35: return .ze1
+        default: return nil
+        }
+    }
+
+    /// Group 1 (`61 01`). GIDs, QC and L1/L2 are not in this reply. ZE1 Hx and SOH come from group `61`.
     public static func decodeLBCGroup1(_ payload: [UInt8], generation: LeafGeneration = .ze1_40) -> LeafBatterySummary? {
-        guard payload.count >= 40, payload[0] == 0x61, payload[1] == 0x01 else { return nil }
+        _ = generation
+        guard payload.count >= 2, payload[0] == 0x61, payload[1] == 0x01,
+              let layout = group1Layout(length: payload.count) else { return nil }
 
-        let currentRaw = Int32(bitPattern:
-            (UInt32(payload[2]) << 24) |
-            (UInt32(payload[3]) << 16) |
-            (UInt32(payload[4]) << 8) |
-            UInt32(payload[5])
-        )
-        let currentA = Double(currentRaw) / 1024.0
-        let voltageV = Double((UInt16(payload[18]) << 8) | UInt16(payload[19])) / 100.0
+        let currentA = Double(i32(payload, 2)) / 1024.0
+        let voltageV = Double(u16(payload, 20)) / 100.0
         let powerKw = (voltageV * currentA) / 1000.0
-        let hxPct = Double((UInt16(payload[24]) << 8) | UInt16(payload[25])) / 100.0
-
-        let realSocRaw = (UInt32(payload[26]) << 16) | (UInt32(payload[27]) << 8) | UInt32(payload[28])
-        let realSocPct = min(100.0, max(0.0, Double(realSocRaw) / 10000.0))
-
-        let ahrRaw = (UInt32(payload[29]) << 16) | (UInt32(payload[30]) << 8) | UInt32(payload[31])
-        let ahr = Double(ahrRaw) / 10000.0
-
-        let sohPct = min(100.0, max(0.0, Double((UInt16(payload[32]) << 8) | UInt16(payload[33])) / 100.0))
-        let gids = Int((UInt16(payload[34]) << 8) | UInt16(payload[35]))
-        let qcCount = Int((UInt16(payload[36]) << 8) | UInt16(payload[37]))
-        let l1L2Count = Int((UInt16(payload[38]) << 8) | UInt16(payload[39]))
-
+        let hx: Double?
+        let socRaw: Int
+        let ahrRaw: Int
+        switch layout {
+        case .ze0, .aze0:
+            hx = Double(u16(payload, 28)) / 100.0
+            socRaw = u24(payload, 31)
+            ahrRaw = u24(payload, 35)
+        case .ze1:
+            hx = nil
+            socRaw = u24(payload, 33)
+            ahrRaw = u24(payload, 37)
+        }
+        let realSocPct = min(100.0, max(0.0, Double(socRaw) / 10000.0))
         let dashSocPct = min(100.0, max(0.0, (realSocPct - 5.0) / 0.92))
-        let remainingKwh = (Double(gids) * generation.whPerGid) / 1000.0
-
         return LeafBatterySummary(
-            packVoltageV: (voltageV * 100).rounded() / 100,
-            packCurrentA: (currentA * 100).rounded() / 100,
-            powerKw: (powerKw * 100).rounded() / 100,
-            hxPct: (hxPct * 100).rounded() / 100,
-            realSocPct: (realSocPct * 100).rounded() / 100,
+            packVoltageV: round2(voltageV),
+            packCurrentA: round2(currentA),
+            powerKw: round2(powerKw),
+            hxPct: hx.map(round2),
+            realSocPct: round2(realSocPct),
             dashSocPct: (dashSocPct * 10).rounded() / 10,
-            ahr: (ahr * 100).rounded() / 100,
-            sohPct: (sohPct * 100).rounded() / 100,
-            gids: gids,
-            remainingKwh: (remainingKwh * 100).rounded() / 100,
-            qcCount: qcCount,
-            l1L2Count: l1L2Count
+            ahr: round2(Double(ahrRaw) / 10000.0),
+            sohPct: nil,
+            gids: nil,
+            remainingKwh: nil,
+            qcCount: nil,
+            l1L2Count: nil
         )
     }
 
     public struct LBCGroup61 {
+        public let hxPct: Double
         public let sohPct: Double
-        public let gids: Int
-        public let usableKwh: Double
     }
 
-    /// ZE1 `21 61` -> `61 61` high-resolution SOH, GIDs, and usable kWh.
+    /// ZE1 `21 61` -> `61 61`. Byte 2 is Hx, byte 4 is SOH. Bytes 6–7 are not usable kWh.
     public static func decodeLBCGroup61(_ payload: [UInt8]) -> LBCGroup61? {
-        guard payload.count >= 8, payload[0] == 0x61, payload[1] == 0x61 else { return nil }
-        let soh = Double((UInt16(payload[2]) << 8) | UInt16(payload[3])) / 100.0
-        let gids = Int((UInt16(payload[4]) << 8) | UInt16(payload[5]))
-        let kwh = Double((UInt16(payload[6]) << 8) | UInt16(payload[7])) / 100.0
+        guard payload.count >= 6, payload[0] == 0x61, payload[1] == 0x61 else { return nil }
         return LBCGroup61(
-            sohPct: (soh * 100).rounded() / 100,
-            gids: gids,
-            usableKwh: (kwh * 100).rounded() / 100
+            hxPct: round2(Double(u16(payload, 2)) / 100.0),
+            sohPct: round2(Double(u16(payload, 4)) / 100.0)
+        )
+    }
+
+    public static func describePollReply(command: String, raw: String) -> String {
+        let assembler = ISOTPAssembler()
+        let frames = assembler.parseELMLines(raw)
+        let payload = try? assembler.assemble(frames: frames)
+        let len = payload?.count ?? 0
+        let head = payload?.prefix(4).map { String(format: "%02X", $0) }.joined(separator: " ") ?? ""
+        guard let payload else {
+            return "decode \(command) failed len=0 head=\(head)"
+        }
+        if payload.count >= 2, payload[0] == 0x61, payload[1] == 0x01 {
+            if let layout = group1Layout(length: payload.count) {
+                return "decoded \(command) OK len=\(len) layout=\(layout.rawValue)"
+            }
+            return "decoded \(command) waiting len=\(len) head=\(head)"
+        }
+        if payload.count >= 2, payload[0] == 0x61 {
+            let label: String
+            switch payload[1] {
+            case 0x02: label = "21 02 cells"
+            case 0x04: label = "21 04 temps"
+            case 0x06: label = "21 06 shunts"
+            case 0x61: label = "21 61 health"
+            case 0x0E: label = "21 0E tpms"
+            default: label = String(format: "61 %02X", payload[1])
+            }
+            return "decoded \(label) OK len=\(len)"
+        }
+        return "decode \(command) failed len=\(len) head=\(head)"
+    }
+
+    private static func round2(_ value: Double) -> Double { (value * 100).rounded() / 100 }
+
+    private static func u16(_ payload: [UInt8], _ offset: Int) -> Int {
+        (Int(payload[offset]) << 8) | Int(payload[offset + 1])
+    }
+
+    private static func u24(_ payload: [UInt8], _ offset: Int) -> Int {
+        (Int(payload[offset]) << 16) | (Int(payload[offset + 1]) << 8) | Int(payload[offset + 2])
+    }
+
+    private static func i32(_ payload: [UInt8], _ offset: Int) -> Int32 {
+        Int32(bitPattern:
+            (UInt32(payload[offset]) << 24) |
+            (UInt32(payload[offset + 1]) << 16) |
+            (UInt32(payload[offset + 2]) << 8) |
+            UInt32(payload[offset + 3])
         )
     }
 
@@ -281,7 +349,7 @@ public enum LeafCANParser {
     }
 
     public static func decodeTPMS(_ payload: [UInt8]) -> LeafTPMS? {
-        guard payload.count >= 6 else { return nil }
+        guard payload.count >= 6, payload[0] == 0x61, payload[1] == 0x0E else { return nil }
         return LeafTPMS(
             flPsi: Double(payload[2]) * 0.25,
             frPsi: Double(payload[3]) * 0.25,

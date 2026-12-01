@@ -39,15 +39,15 @@ class LeafBatterySummary:
     pack_voltage_v: float
     pack_current_a: float
     power_kw: float
-    hx_pct: float
+    hx_pct: float | None
     real_soc_pct: float
     dash_soc_pct: float
     ahr: float
-    soh_pct: float
-    gids: int
-    remaining_kwh: float
-    qc_count: int
-    l1_l2_count: int
+    soh_pct: float | None
+    gids: int | None
+    remaining_kwh: float | None
+    qc_count: int | None
+    l1_l2_count: int | None
 
 
 @dataclass(frozen=True)
@@ -133,48 +133,49 @@ def _i32(payload: bytes, offset: int) -> int:
     return val - 0x100000000 if val >= 0x80000000 else val
 
 
+def _u24(payload: bytes, offset: int) -> int:
+    return (payload[offset] << 16) | (payload[offset + 1] << 8) | payload[offset + 2]
+
+
+def group1_layout(length: int) -> str | None:
+    """0x29 ZE0, 0x2B AZE0, 0x35 ZE1. 0x2C and every other length are not live."""
+    return {0x29: "ZE0", 0x2B: "AZE0", 0x35: "ZE1"}.get(length)
+
+
 def decode_lbc_group1(payload: bytes, generation: LeafGeneration = LeafGeneration.ZE1_40) -> LeafBatterySummary:
-    """Decode LBC Group 1 (`21 01` -> `61 01 ...`) canonical Leaf telemetry payload."""
-    if len(payload) < 39 or payload[0] != 0x61 or payload[1] != 0x01:
-        raise ValueError("Invalid LBC Group 1 payload (expected header 61 01, >=39 bytes)")
+    """Decode LBC Group 1 (`21 01` -> `61 01`) using the layout selected by ISO-TP length."""
+    del generation
+    layout = group1_layout(len(payload))
+    if layout is None or payload[0] != 0x61 or payload[1] != 0x01:
+        raise ValueError("Invalid LBC Group 1 payload (expected 61 01 and length 0x29, 0x2B, or 0x35)")
 
-    profile = PACK_PROFILES[generation]
-    # Signed 32-bit pack current in 1/1024 A units (positive = discharge, negative = regen/charge)
     pack_current_a = _i32(payload, 2) / 1024.0
-    # Pack voltage at offset 18 in 0.01 V units
-    pack_voltage_v = _u16(payload, 18) / 100.0
+    pack_voltage_v = _u16(payload, 20) / 100.0
     power_kw = (pack_voltage_v * pack_current_a) / 1000.0
-
-    # Hx (0.01 %), Real BMS SoC (0.0001 % -> 3 bytes), Ahr (0.0001 Ah -> 3 bytes)
-    hx_pct = _u16(payload, 24) / 100.0
-    real_soc_raw = (payload[26] << 16) | (payload[27] << 8) | payload[28]
+    if layout == "ZE1":
+        hx_pct = None
+        real_soc_raw = _u24(payload, 33)
+        ahr_raw = _u24(payload, 37)
+    else:
+        hx_pct = round(_u16(payload, 28) / 100.0, 2)
+        real_soc_raw = _u24(payload, 31)
+        ahr_raw = _u24(payload, 35)
     real_soc_pct = min(100.0, max(0.0, real_soc_raw / 10000.0))
-
-    ahr_raw = (payload[29] << 16) | (payload[30] << 8) | payload[31]
-    ahr = ahr_raw / 10000.0
-
-    soh_pct = min(100.0, max(0.0, _u16(payload, 32) / 100.0))
-    gids = _u16(payload, 34)
-    qc_count = _u16(payload, 35 + 1) if len(payload) >= 40 else _u16(payload, 36)
-    l1_l2_count = _u16(payload, 38) if len(payload) >= 40 else 0
-
-    # LeafSpy Dash SoC maps usable ~5%..97% BMS SoC onto 0..100% dashboard display
     dash_soc_pct = min(100.0, max(0.0, (real_soc_pct - 5.0) / 0.92))
-    remaining_kwh = (gids * profile.wh_per_gid) / 1000.0
 
     return LeafBatterySummary(
         pack_voltage_v=round(pack_voltage_v, 2),
         pack_current_a=round(pack_current_a, 2),
         power_kw=round(power_kw, 2),
-        hx_pct=round(hx_pct, 2),
+        hx_pct=hx_pct,
         real_soc_pct=round(real_soc_pct, 2),
         dash_soc_pct=round(dash_soc_pct, 1),
-        ahr=round(ahr, 2),
-        soh_pct=round(soh_pct, 2),
-        gids=gids,
-        remaining_kwh=round(remaining_kwh, 2),
-        qc_count=qc_count,
-        l1_l2_count=l1_l2_count,
+        ahr=round(ahr_raw / 10000.0, 2),
+        soh_pct=None,
+        gids=None,
+        remaining_kwh=None,
+        qc_count=None,
+        l1_l2_count=None,
     )
 
 
@@ -248,16 +249,14 @@ def decode_lbc_group6_shunts(payload: bytes) -> list[bool]:
 
 def decode_lbc_group61_ze1(payload: bytes) -> dict[str, float]:
     """Decode ZE1 extended LBC Group 61 (`21 61` -> `61 61`) high-res SOH/GIDs."""
-    if len(payload) < 8 or payload[0] != 0x61 or payload[1] != 0x61:
+    if len(payload) < 6 or payload[0] != 0x61 or payload[1] != 0x61:
         raise ValueError("Invalid LBC Group 61 payload (expected header 61 61, >=8 bytes)")
 
-    soh_pct = _u16(payload, 2) / 100.0
-    gids = _u16(payload, 4)
-    usable_kwh = _u16(payload, 6) / 100.0
+    hx_pct = _u16(payload, 2) / 100.0
+    soh_pct = _u16(payload, 4) / 100.0
     return {
+        "hx_pct": round(hx_pct, 2),
         "soh_pct": round(soh_pct, 2),
-        "gids": float(gids),
-        "usable_kwh": round(usable_kwh, 2),
     }
 
 
@@ -423,7 +422,7 @@ def format_abrp_telemetry(
     return {
         "utc": utc_timestamp,
         "soc": summary.real_soc_pct,
-        "soh": summary.soh_pct,
+        "soh": summary.soh_pct or 0,
         "power": summary.power_kw,
         "speed": vcm.speed_kmh,
         "is_charging": summary.power_kw < -1.0 and vcm.gear.upper() == "P",

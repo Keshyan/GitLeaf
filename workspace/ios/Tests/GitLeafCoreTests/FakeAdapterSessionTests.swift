@@ -72,25 +72,45 @@ final class FakeAdapterSessionTests: XCTestCase {
     func testExisting7BBGroup1BecomesLiveWithNonDemoNumbers() {
         let store = TelemetryStore()
         store.markReady()
-        store.ingest(result: .success(Self.group1Frame))
+        store.ingest(result: .success(LeafCaptures.ze1Spaced))
         XCTAssertEqual(store.state, .live)
-        XCTAssertEqual(store.battery?.realSocPct, 50)
+        XCTAssertEqual(store.battery?.realSocPct, 80.4)
+        XCTAssertEqual(store.battery?.packVoltageV, 381.73)
+        XCTAssertEqual(store.battery?.ahr, 111.71)
         XCTAssertNotEqual(store.battery?.realSocPct, DemoLeafSnapshot.realSocPct)
-        XCTAssertNotEqual(store.battery?.gids, DemoLeafSnapshot.gids(maxGids: 502))
         let text = store.readout(generation: .ze1_40).renderedLines.joined(separator: "\n")
-        XCTAssertTrue(text.contains("50.0"))
+        XCTAssertTrue(text.contains("80.4"))
         XCTAssertFalse(text.contains("76.5"))
         XCTAssertFalse(text.contains("26.58"))
+        XCTAssertNil(store.battery?.gids)
     }
 
-    /// 40-byte `61 01` group 1: 3.0 A, 350.0 V, 50.0% SoC, 200 GIDs. Not the demo snapshot.
-    private static let group1Frame = """
-    7BB 10 28 61 01 00 00 0C 00
-    7BB 21 00 00 00 00 00 00 00
-    7BB 22 00 00 00 00 00 88 B8
-    7BB 23 00 00 00 00 1B 58 07
-    7BB 24 A1 20 0C 35 00 23 8C
-    7BB 25 00 C8 00 00 00 00 00
-    >
-    """
+    func testDemoFigureGroup1IsRefusedOnTheRealDecodePath() {
+        let store = TelemetryStore()
+        store.markReady()
+        store.ingest(result: .success(LeafCaptures.demoFigureZE1))
+        XCTAssertNotEqual(store.state, .live)
+        XCTAssertNil(store.battery)
+        let text = store.readout(generation: .ze1_40).renderedLines.joined(separator: "\n")
+        XCTAssertFalse(text.contains("76.5"))
+        XCTAssertFalse(text.contains("368.4"))
+    }
+
+    func testGroup61MergeDoesNotRefreshFreshness() {
+        let store = TelemetryStore()
+        store.markReady()
+        let decodedAt = Date(timeIntervalSince1970: 5_000)
+        store.ingest(result: .success(LeafCaptures.ze1Spaced), now: decodedAt)
+        XCTAssertEqual(store.lastDecodeAt, decodedAt)
+        store.mergeGroup61(hxPct: 96.5, sohPct: 91.2)
+        XCTAssertEqual(store.lastDecodeAt, decodedAt)
+        XCTAssertEqual(store.battery?.hxPct, 96.5)
+        XCTAssertEqual(store.battery?.sohPct, 91.2)
+        XCTAssertEqual(store.battery?.packVoltageV, 381.73)
+        store.beginPoll()
+        store.mergeGroup61(hxPct: 1, sohPct: 1)
+        XCTAssertEqual(store.battery?.hxPct, 96.5)
+        store.tick(now: decodedAt.addingTimeInterval(16))
+        XCTAssertEqual(store.state, .stale)
+    }
 }
