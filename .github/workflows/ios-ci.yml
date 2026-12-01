@@ -32,6 +32,9 @@ jobs:
   ios-build-and-test:
     name: iOS SwiftUI Build & SwiftPM Tests
     runs-on: macos-latest
+    env:
+      GIT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      BUILD_NUMBER: ${{ github.run_number }}
     defaults:
       run:
         working-directory: workspace/ios
@@ -50,15 +53,19 @@ jobs:
 
       - name: Build GitLeaf iOS App (Simulator)
         run: |
+          SHORT="${GIT_SHA:0:7}"
           xcodebuild \
             -project GitLeaf.xcodeproj \
             -scheme GitLeaf \
             -destination 'generic/platform=iOS Simulator' \
             CODE_SIGNING_ALLOWED=NO \
+            CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+            GITLEAF_GIT_COMMIT="$SHORT" \
             build
 
       - name: Build Unsigned iOS IPA (for AltStore / SideStore / Sideloadly)
         run: |
+          SHORT="${GIT_SHA:0:7}"
           xcodebuild \
             -project GitLeaf.xcodeproj \
             -scheme GitLeaf \
@@ -68,10 +75,36 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
+            CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+            GITLEAF_GIT_COMMIT="$SHORT" \
             build
           mkdir -p Payload
           cp -R build/Build/Products/Release-iphoneos/GitLeaf.app Payload/
           zip -r GitLeaf-unsigned.ipa Payload
+
+      - name: Verify embedded version, build, and commit
+        run: |
+          SHORT="${GIT_SHA:0:7}"
+          PLIST="Payload/GitLeaf.app/Info.plist"
+          MARKETING=$(python3 - <<'PY'
+          from pathlib import Path
+          text = Path("project.yml").read_text()
+          for line in text.splitlines():
+              if "MARKETING_VERSION:" in line:
+                  print(line.split(":", 1)[1].strip().strip('"'))
+                  break
+          PY
+          )
+          VERSION=$(plutil -extract CFBundleShortVersionString raw -o - "$PLIST")
+          BUILD=$(plutil -extract CFBundleVersion raw -o - "$PLIST")
+          COMMIT=$(plutil -extract GitCommit raw -o - "$PLIST")
+          echo "CFBundleShortVersionString=$VERSION"
+          echo "CFBundleVersion=$BUILD"
+          echo "GitCommit=$COMMIT"
+          test "$VERSION" = "$MARKETING"
+          test "$BUILD" = "$BUILD_NUMBER"
+          test "$COMMIT" = "$SHORT"
+          test "$COMMIT" != "dev"
 
       - name: Upload Unsigned IPA Artifact
         uses: actions/upload-artifact@v4

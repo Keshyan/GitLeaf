@@ -14,14 +14,18 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.gitleaf.ios
-        MARKETING_VERSION: "1.1.1"
+        MARKETING_VERSION: "1.1.2"
         CURRENT_PROJECT_VERSION: "1"
+        GITLEAF_GIT_COMMIT: "dev"
         SWIFT_VERSION: "5.9"
         TARGETED_DEVICE_FAMILY: "1,2"
     info:
       path: GitLeaf/Info.plist
       properties:
         CFBundleDisplayName: GitLeaf
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        GitCommit: "$(GITLEAF_GIT_COMMIT)"
         UILaunchScreen: {}
         NSBluetoothAlwaysUsageDescription: "GitLeaf uses Bluetooth Low Energy to connect to OBD2 adapters (Veepeak, OBDLink CX, Vgate, LELink, Carista) and read live Nissan Leaf telemetry."
         NSLocalNetworkUsageDescription: "GitLeaf uses Local Network access to connect to Wi-Fi ELM327 OBD2 adapters (e.g. 192.168.0.10:35000)."

@@ -2,6 +2,17 @@ import XCTest
 @testable import GitLeafCore
 
 final class GitLeafCoreTests: XCTestCase {
+    func testAppBuildInfoPlaceholdersAndDisplay() {
+        let full = AppBuildInfo(marketingVersion: "1.1.2", buildNumber: "12", gitCommit: "abc1234")
+        XCTAssertEqual(full.display, "v1.1.2 (build 12, abc1234)")
+        XCTAssertEqual(full.logHeader, "GitLeaf v1.1.2 (build 12, abc1234)")
+        let missing = AppBuildInfo(marketingVersion: " $(MARKETING_VERSION) ", buildNumber: nil, gitCommit: "")
+        XCTAssertEqual(missing.marketingVersion, AppBuildInfo.missing)
+        XCTAssertEqual(missing.buildNumber, AppBuildInfo.missing)
+        XCTAssertEqual(missing.gitCommit, AppBuildInfo.missing)
+        XCTAssertEqual(missing.display, "v— (build —, —)")
+    }
+
     func testAdapterCatalogMatchesPopularBLEAdapters() {
         XCTAssertEqual(AdapterCatalog.matchBLE(name: "VEEPEAK", serviceUUIDs: [])?.id, "veepeak_ble")
         XCTAssertEqual(AdapterCatalog.matchBLE(name: "OBDLink CX", serviceUUIDs: [])?.id, "obdlink_cx")

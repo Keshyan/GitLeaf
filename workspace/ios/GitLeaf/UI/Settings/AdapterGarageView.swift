@@ -1,4 +1,7 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 struct AdapterGarageView: View {
     @EnvironmentObject var vm: GitLeafViewModel
@@ -6,6 +9,16 @@ struct AdapterGarageView: View {
     var body: some View {
         NavigationStack {
             List {
+                Section("About") {
+                    LabeledContent("Version", value: AppBuildInfo.current.display)
+                    LabeledContent("Build", value: AppBuildInfo.current.buildNumber)
+                    LabeledContent("Commit", value: AppBuildInfo.current.gitCommit)
+                    #if canImport(UIKit)
+                    LabeledContent("iOS", value: UIDevice.current.systemVersion)
+                    LabeledContent("Device", value: UIDevice.current.model)
+                    #endif
+                }
+
                 Section("Connection Status") {
                     HStack {
                         Label(vm.isConnected ? "Connected (\(vm.adapterTier.rawValue))" : "Disconnected",

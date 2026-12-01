@@ -113,6 +113,8 @@ struct DiagnosticsServiceView: View {
         NavigationStack {
             List {
                 Section("Raw Adapter Log") {
+                    Text(AppBuildInfo.current.logHeader)
+                        .font(.caption.monospaced())
                     if vm.telemetryPhase == .waiting {
                         Text("Waiting for car data. Commands and adapter replies will appear here.")
                             .font(.caption)
