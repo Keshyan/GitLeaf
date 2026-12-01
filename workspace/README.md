@@ -38,3 +38,7 @@ Run the `dev-squad` verification gate against the reference Nissan Leaf CAN/ISO-
 ```bash
 python ../../.agent/skills/dev-squad/scripts/verify.py .
 ```
+
+## Known limitations
+
+The same list is shown in the app under Adapter, About. In short: pack temperature (group 4, third byte of each 3-byte slot as signed °C) is unverified on a ZE1; the power sign (voltage times the signed current divided by 1024; positive accelerating, negative regen or charging) is unverified; the approximate dash SoC `(SoC - 5) / 0.92` is a heuristic with no ZE1 source. GIDs, usable kWh, range, and QC and L1-L2 counts are blank. TPMS and VCM (odometer, ambient, speed, and gear) decodes are unverified. 12 V is log-only. STmin 0 may overrun slow clones. Trips carry no energy on a ZE1 (SoC a to b only). The DTC read covers the battery computer only. Nothing has been validated on hardware yet.

@@ -191,22 +191,51 @@ public enum AdapterCatalog {
     }
 }
 
-public struct LeafBatterySummary: Sendable {
+public struct LeafBatterySummary: Sendable, Equatable {
     public let packVoltageV: Double
     public let packCurrentA: Double
     public let powerKw: Double
-    public let hxPct: Double
+    public let hxPct: Double?
     public let realSocPct: Double
     public let dashSocPct: Double
     public let ahr: Double
-    public let sohPct: Double
-    public let gids: Int
-    public let remainingKwh: Double
-    public let qcCount: Int
-    public let l1L2Count: Int
+    /// Absent until a verified PID supplies it. The cockpit shows "—" for nil.
+    public let sohPct: Double?
+    public let gids: Int?
+    public let remainingKwh: Double?
+    public let qcCount: Int?
+    public let l1L2Count: Int?
+
+    public init(
+        packVoltageV: Double,
+        packCurrentA: Double,
+        powerKw: Double,
+        hxPct: Double?,
+        realSocPct: Double,
+        dashSocPct: Double,
+        ahr: Double,
+        sohPct: Double?,
+        gids: Int?,
+        remainingKwh: Double?,
+        qcCount: Int?,
+        l1L2Count: Int?
+    ) {
+        self.packVoltageV = packVoltageV
+        self.packCurrentA = packCurrentA
+        self.powerKw = powerKw
+        self.hxPct = hxPct
+        self.realSocPct = realSocPct
+        self.dashSocPct = dashSocPct
+        self.ahr = ahr
+        self.sohPct = sohPct
+        self.gids = gids
+        self.remainingKwh = remainingKwh
+        self.qcCount = qcCount
+        self.l1L2Count = l1L2Count
+    }
 }
 
-public struct LeafCellPack: Sendable {
+public struct LeafCellPack: Sendable, Equatable {
     public let voltagesMv: [Int]
     public let minMv: Int
     public let maxMv: Int
@@ -216,7 +245,7 @@ public struct LeafCellPack: Sendable {
     public let shuntActive: [Bool]
 }
 
-public struct LeafThermistors: Sendable {
+public struct LeafThermistors: Sendable, Equatable {
     public let tempsC: [Double]
     public let minC: Double
     public let maxC: Double
@@ -224,7 +253,7 @@ public struct LeafThermistors: Sendable {
     public let heaterActive: Bool
 }
 
-public struct LeafTPMS: Sendable {
+public struct LeafTPMS: Sendable, Equatable {
     public let flPsi: Double
     public let frPsi: Double
     public let rlPsi: Double
@@ -237,7 +266,7 @@ public struct LeafTPMS: Sendable {
     }
 }
 
-public struct LeafVCMState: Sendable {
+public struct LeafVCMState: Sendable, Equatable {
     public let speedKmh: Double
     public let gear: String
     public let ambientTempC: Double
@@ -245,7 +274,7 @@ public struct LeafVCMState: Sendable {
     public let climateKw: Double
 }
 
-public struct DTCEntry: Identifiable, Sendable {
+public struct DTCEntry: Identifiable, Sendable, Equatable {
     public var id: String { "\(ecu)-\(code)" }
     public let ecu: String
     public let code: String
@@ -255,11 +284,36 @@ public struct DTCEntry: Identifiable, Sendable {
 }
 
 public enum ServiceCommandType: String, CaseIterable, Identifiable, Sendable {
-    case clearDTCs = "Clear All DTCs"
-    case toggleVSP = "Toggle VSP Pedestrian Sound"
-    case setAutoDoorLock = "Configure Auto Door Lock"
-    case setHeadlightDelay = "Set Headlight Off Delay"
-    case registerTPMS = "Start TPMS Sensor Registration"
+    case clearDTCs = "dtcClear"
+    case toggleVSP = "vspToggle"
+    case setAutoDoorLock = "doorLock"
+    case setHeadlightDelay = "lampDelay"
+    case registerTPMS = "tpmsRegister"
 
     public var id: String { rawValue }
+
+    #if DEBUG
+    /// Shown only in debug builds. Release binaries do not contain these labels.
+    public var controlTitle: String {
+        switch self {
+        case .clearDTCs: return "Clear All DTCs"
+        case .toggleVSP: return "Toggle VSP Pedestrian Sound"
+        case .setAutoDoorLock: return "Configure Auto Door Lock"
+        case .setHeadlightDelay: return "Set Headlight Off Delay"
+        case .registerTPMS: return "Start TPMS Sensor Registration"
+        }
+    }
+    #endif
+}
+
+public enum ServiceCommandsDisabled: Error, LocalizedError {
+    case disabled
+    case refused
+
+    public var errorDescription: String? {
+        switch self {
+        case .disabled: return "Service commands are disabled in this build"
+        case .refused: return "The car refused the service command."
+        }
+    }
 }

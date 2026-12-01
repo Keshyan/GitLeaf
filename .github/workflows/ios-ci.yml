@@ -32,33 +32,106 @@ jobs:
   ios-build-and-test:
     name: iOS SwiftUI Build & SwiftPM Tests
     runs-on: macos-latest
+    env:
+      GIT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      BUILD_NUMBER: ${{ github.run_number }}
     defaults:
       run:
         working-directory: workspace/ios
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Freeze the protocol parser bytes
+        working-directory: ${{ github.workspace }}
+        run: |
+          hash=$(git hash-object workspace/ios/GitLeaf/Core/Protocol/ISOTPAndParser.swift)
+          echo "ISOTPAndParser blob $hash"
+          test "$hash" = "4940fae129c560f417a9b01424ba43eb614cb43f"
+
+      - name: Existing tests lose no lines except AdapterLog caps
+        working-directory: ${{ github.workspace }}
+        run: |
+          python3 - <<'PY'
+          import subprocess
+          import sys
+          base = "c80f9e74155675d69c3cb172d5a6016620db9618"
+          diff = subprocess.check_output(
+              ["git", "diff", "-U0", base, "--", "workspace/ios/Tests"],
+              text=True,
+          )
+          file = ""
+          bad = []
+          for line in diff.splitlines():
+              if line.startswith("diff --git"):
+                  file = line
+                  continue
+              if not line.startswith("-") or line.startswith("---"):
+                  continue
+              allowed = "AdapterLogTests.swift" in file and any(
+                  token in line for token in (
+                      "500", "5_000", "5_002", "64 * 1024", "64*1024", "maxLines", "maxBytes"
+                  )
+              )
+              if not allowed:
+                  bad.append(f"{file}: {line}")
+          if bad:
+              print("Removed test lines that are not AdapterLog cap numbers:")
+              print("\n".join(bad))
+              sys.exit(1)
+          print("Test deletions are limited to AdapterLog cap lines")
+          PY
+
+      - name: DTC copy does not claim every computer is clean
+        working-directory: ${{ github.workspace }}
+        run: |
+          phrase=$(printf '%s %s' "All ECUs" "Clean")
+          if grep -RIn --exclude-dir=.git "$phrase" . ; then
+            echo "Found a claim that every ECU is clean"
+            exit 1
+          fi
+          echo "No all-ECU-clean claim"
 
       - name: Run Swift Package Core Unit Tests
         run: swift test --enable-code-coverage
 
+      - name: Keep demo types inside Core/Demo
+        run: |
+          hits=$(grep -RInE 'DemoLeafSnapshot|VirtualLeafTransport|sampleSnapshot' GitLeaf \
+            --exclude-dir=Demo | grep -v 'Core/Transport/OBDTransports.swift' || true)
+          if [ -n "$hits" ]; then
+            echo "$hits"
+            echo "Demo types leaked outside Core/Demo and the view-model file"
+            exit 1
+          fi
+
       - name: Install XcodeGen
         run: brew install xcodegen
+
+      - name: Stamp the CI build number into the Xcode project
+        run: |
+          sed -i '' "s/CURRENT_PROJECT_VERSION: \".*\"/CURRENT_PROJECT_VERSION: \"${BUILD_NUMBER}\"/" project.yml
 
       - name: Generate Xcode Project
         run: xcodegen generate
 
       - name: Build GitLeaf iOS App (Simulator)
         run: |
+          SHORT="${GIT_SHA:0:7}"
           xcodebuild \
             -project GitLeaf.xcodeproj \
             -scheme GitLeaf \
             -destination 'generic/platform=iOS Simulator' \
             CODE_SIGNING_ALLOWED=NO \
+            CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+            GITLEAF_GIT_COMMIT="$SHORT" \
             build
 
       - name: Build Unsigned iOS IPA (for AltStore / SideStore / Sideloadly)
         run: |
+          SHORT="${GIT_SHA:0:7}"
           xcodebuild \
             -project GitLeaf.xcodeproj \
             -scheme GitLeaf \
@@ -68,10 +141,49 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
+            CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+            GITLEAF_GIT_COMMIT="$SHORT" \
             build
           mkdir -p Payload
           cp -R build/Build/Products/Release-iphoneos/GitLeaf.app Payload/
           zip -r GitLeaf-unsigned.ipa Payload
+
+      - name: Verify embedded version, build, and commit
+        run: |
+          SHORT="${GIT_SHA:0:7}"
+          PLIST="Payload/GitLeaf.app/Info.plist"
+          MARKETING=$(python3 - <<'PY'
+          from pathlib import Path
+          text = Path("project.yml").read_text()
+          for line in text.splitlines():
+              if "MARKETING_VERSION:" in line:
+                  print(line.split(":", 1)[1].strip().strip('"'))
+                  break
+          PY
+          )
+          VERSION=$(plutil -extract CFBundleShortVersionString raw -o - "$PLIST")
+          BUILD=$(plutil -extract CFBundleVersion raw -o - "$PLIST")
+          COMMIT=$(plutil -extract GitCommit raw -o - "$PLIST")
+          echo "CFBundleShortVersionString=$VERSION"
+          echo "CFBundleVersion=$BUILD"
+          echo "GitCommit=$COMMIT"
+          test "$VERSION" = "$MARKETING"
+          test "$BUILD" = "$BUILD_NUMBER"
+          test "$COMMIT" = "$SHORT"
+          test "$COMMIT" != "dev"
+
+      - name: Release binary hides service-write labels
+        run: |
+          binary="Payload/GitLeaf.app/GitLeaf"
+          forbidden="Clear All DTCs|Pedestrian|Auto Door Lock|Headlight|TPMS Sensor Registration|LeafSpy"
+          # The frozen safety interlock switches on setHeadlightDelay, so that
+          # identifier stays in the binary. Every other match is a leaked label.
+          if matches=$(strings "$binary" | grep -E "$forbidden" | grep -v '^setHeadlightDelay$' || true); test -n "$matches"; then
+            echo "Service-write labels leaked into the Release binary:"
+            echo "$matches"
+            exit 1
+          fi
+          echo "Release binary has no service-write labels"
 
       - name: Upload Unsigned IPA Artifact
         uses: actions/upload-artifact@v4

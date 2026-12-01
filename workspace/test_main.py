@@ -114,15 +114,16 @@ def test_05_all_leaf_generations_lbc_group1_decoding(generation: LeafGeneration)
     payload = ISOTPAssembler().assemble_raw(sim.send_command("21 01"), expected_rx_id=0x7BB)
     summary = decode_lbc_group1(payload, generation=generation)
 
-    profile = PACK_PROFILES[generation]
-    expected_gids = int(round(profile.max_gids * 0.80 * 0.92))
-    assert summary.gids == expected_gids
+    assert summary.gids is None
+    assert summary.soh_pct is None
     assert summary.real_soc_pct == pytest.approx(80.0, abs=0.05)
-    assert summary.soh_pct == pytest.approx(92.0, abs=0.05)
+    assert summary.pack_voltage_v == pytest.approx(380.0, abs=0.05)
     assert summary.pack_current_a == pytest.approx(-15.0, abs=0.05)
     assert summary.power_kw == pytest.approx(-5.7, abs=0.05)
-    assert summary.qc_count == 47
-    assert summary.l1_l2_count == 812
+    if generation in (LeafGeneration.ZE1_40, LeafGeneration.ZE1_62):
+        assert summary.hx_pct is None
+    else:
+        assert summary.hx_pct == pytest.approx(84.2, abs=0.05)
 
 
 def test_06_lbc_thermistors_shunts_and_ze1_group61():
@@ -141,8 +142,8 @@ def test_06_lbc_thermistors_shunts_and_ze1_group61():
     assert sum(shunts) == 6  # 3 modules * 2 bits (0x05)
 
     g61 = decode_lbc_group61_ze1(asm.assemble_raw(sim.send_command("21 61"), expected_rx_id=0x7BB))
+    assert g61["hx_pct"] == pytest.approx(84.2, abs=0.05)
     assert g61["soh_pct"] == pytest.approx(89.4, abs=0.05)
-    assert g61["gids"] > 450
 
 
 def test_07_tpms_and_uds_dtc_scan_and_clear_workflow():
@@ -237,3 +238,123 @@ def test_10_trip_csv_and_abrp_telemetry_export():
     ])
     assert "started_at,ended_at,distance_km" in csv_text
     assert "20.00,80.0,70.0,3.100,0.500,155,12.0" in csv_text
+
+
+def test_11_vcm_speed_gear_ambient_and_cluster_odometer():
+    """Verify live VCM gear/speed/ambient and meter odometer decoding."""
+    from protocol_core.leaf_protocol import decode_odometer_km, decode_vcm_ambient_c, decode_vcm_gear, decode_vcm_speed_kmh
+
+    sim = VirtualLeafOBDAdapter(speed_kmh=36.5, gear="D", ambient_temp_c=20.0, odometer_km=64_210)
+    asm = ISOTPAssembler()
+    sim.send_command("ATSH 797")
+    assert decode_vcm_gear(asm.assemble_raw(sim.send_command("22 11 56"), expected_rx_id=0x79A)) == "D"
+    assert decode_vcm_speed_kmh(asm.assemble_raw(sim.send_command("22 12 1A"), expected_rx_id=0x79A)) == pytest.approx(36.5)
+    assert decode_vcm_ambient_c(asm.assemble_raw(sim.send_command("22 11 5D"), expected_rx_id=0x79A)) == pytest.approx(20.0)
+
+    # Odometer is served by the meter cluster, not the VCM.
+    assert "NO DATA" in sim.send_command("22 0E 01")
+    sim.send_command("ATSH 743")
+    odo = decode_odometer_km(asm.assemble_raw(sim.send_command("22 0E 01"), expected_rx_id=0x763))
+    assert odo == 64_210
+
+    with pytest.raises(ValueError, match="Unknown VCM gear"):
+        decode_vcm_gear(bytes([0x62, 0x11, 0x56, 0x00]))
+
+
+def test_12_prompt_accumulation_preserves_96_cell_reply_and_times_out():
+    """A short read must not finish a 96-cell reply before the ELM prompt."""
+    from protocol_core import ELMResponseBuffer, OBD_COMMAND_TIMEOUT_S, elm_command_status
+
+    sim = VirtualLeafOBDAdapter()
+    sim.send_command("ATSH 79B")
+    raw = sim.send_command("21 02")
+    assert raw.endswith(">")
+    split = len(raw) // 2
+    assert ">" not in raw[:split]
+
+    buf = ELMResponseBuffer()
+    assert buf.append(raw[:split]) is None
+    done = buf.append(raw[split:])
+    assert done == raw
+    payload = ISOTPAssembler().assemble_raw(done, expected_rx_id=0x7BB)
+    assert len(payload) == 2 + 96 * 2
+
+    assert OBD_COMMAND_TIMEOUT_S == 8.0
+    assert elm_command_status("7BB 21 01", elapsed_s=8.0, timeout_s=OBD_COMMAND_TIMEOUT_S) == "timeout"
+    assert elm_command_status("OK\r\n>", elapsed_s=8.0, timeout_s=OBD_COMMAND_TIMEOUT_S) == "complete"
+    assert elm_command_status("AT", elapsed_s=1.0, timeout_s=OBD_COMMAND_TIMEOUT_S) == "pending"
+
+
+def test_13_clone_framing_noise_and_software_flow_control():
+    """ATCAF0 requests need a PCI byte, and clone status text must not hide CAN frames."""
+    from protocol_core import elm_pci_request, needs_software_flow_control
+    from protocol_core.isotp import parse_elm_hex_lines
+
+    assert elm_pci_request("21 01") == "02 21 01"
+    assert elm_pci_request("19 02 FF") == "03 19 02 FF"
+    assert elm_pci_request("22 11 56") == "03 22 11 56"
+
+    first_only = "SEARCHING...\r7BB 10 28 61 01 00 00 00 00\rBUFFER FULL\r>"
+    assert needs_software_flow_control(first_only) is True
+
+    noisy = "SEARCHING...\rCAN ERROR\r7BB  06  61 0E 90 91 8E 7C 00\rNO DATA\r>"
+    frames = parse_elm_hex_lines(noisy, expected_rx_id=0x7BB)
+    assert len(frames) == 1
+    assert frames[0].data[0] == 0x06
+    pressures = decode_tpms_pressures(ISOTPAssembler().assemble(frames))
+    assert pressures.rr_psi == 31.0
+
+
+def _ze1_group1(voltage_v: float, current_a: float, soc_pct: float, amp_hours: float) -> bytes:
+    payload = bytearray(0x35)
+    payload[0] = 0x61
+    payload[1] = 0x01
+    current = int(round(current_a * 1024)) & 0xFFFFFFFF
+    payload[2:6] = current.to_bytes(4, "big")
+    payload[20:22] = int(round(voltage_v * 100)).to_bytes(2, "big")
+    soc = int(round(soc_pct * 10000))
+    payload[33:36] = soc.to_bytes(3, "big")
+    ah = int(round(amp_hours * 10000))
+    payload[37:40] = ah.to_bytes(3, "big")
+    return bytes(payload)
+
+
+def test_14_leaf_decode_ranges_match_swift():
+    """Voltage, current, SoC, Ah, Hx and SOH use the same limits as the Swift decoder."""
+    assert decode_lbc_group1(_ze1_group1(360, 599, 50, 80)).pack_current_a == pytest.approx(599, abs=0.05)
+    with pytest.raises(ValueError, match="REFUSED"):
+        decode_lbc_group1(_ze1_group1(360, 600, 50, 80))
+    with pytest.raises(ValueError, match="REFUSED"):
+        decode_lbc_group1(_ze1_group1(125, 0, 50, 80))
+    kept = decode_lbc_group61_ze1(bytes([0x61, 0x61, 0x4E, 0x21, 0x17, 0x70]))
+    assert kept["hx_pct"] is None
+    assert kept["soh_pct"] == pytest.approx(60.0, abs=0.05)
+    assert decode_lbc_group61_ze1(bytes([0x61, 0x61, 0x4E, 0x20, 0x27, 0x10]))["hx_pct"] == 200
+    with pytest.raises(ValueError, match="REFUSED"):
+        decode_lbc_group61_ze1(bytes([0x61, 0x61, 0x0B, 0xB8, 0x13, 0x87]))
+
+
+def _legacy_group1(length: int, voltage_v: float, current_a: float, soc_pct: float, amp_hours: float, hx_pct: float) -> bytes:
+    payload = bytearray(length)
+    payload[0] = 0x61
+    payload[1] = 0x01
+    current = int(round(current_a * 1024)) & 0xFFFFFFFF
+    payload[2:6] = current.to_bytes(4, "big")
+    payload[20:22] = int(round(voltage_v * 100)).to_bytes(2, "big")
+    payload[28:30] = int(round(hx_pct * 100)).to_bytes(2, "big")
+    payload[31:34] = int(round(soc_pct * 10000)).to_bytes(3, "big")
+    payload[35:38] = int(round(amp_hours * 10000)).to_bytes(3, "big")
+    return bytes(payload)
+
+
+def test_15_group1_drops_out_of_range_hx():
+    """ZE0 and AZE0 keep the frame when Hx is 0 or above 200%."""
+    high = decode_lbc_group1(_legacy_group1(0x29, 360, 1, 50, 80, 201))
+    assert high.hx_pct is None
+    assert high.pack_voltage_v == pytest.approx(360)
+    assert high.real_soc_pct == pytest.approx(50)
+    assert high.ahr == pytest.approx(80)
+    zero = decode_lbc_group1(_legacy_group1(0x2B, 360, 1, 50, 80, 0))
+    assert zero.hx_pct is None
+    assert zero.pack_voltage_v == pytest.approx(360)
+    assert decode_lbc_group1(_legacy_group1(0x29, 360, 1, 50, 80, 200)).hx_pct == 200

@@ -1,28 +1,40 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 struct CockpitView: View {
     @EnvironmentObject var vm: GitLeafViewModel
+    @State private var markText = ""
+    @State private var confirmDisconnect = false
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
+                    if vm.demoEnabled { DemoModeBanner() }
                     // Connection Status Pill
                     HStack {
                         Circle()
-                            .fill(vm.isConnected ? Color.green : Color.orange)
+                            .fill(statusColor)
                             .frame(width: 9, height: 9)
-                        Text(vm.isConnected ? "\(vm.selectedAdapter.displayName) • \(vm.latencyMs) ms" : vm.statusBanner)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        if !vm.isConnected {
-                            Button("Demo") {
-                                Task { await vm.connectDemo() }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(statusText)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            if let detail = vm.readout.statusDetail {
+                                Text(detail)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
                             }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.mini)
                         }
+                        Spacer()
+                        Text(badgeTitle)
+                            .font(.caption2.weight(.bold))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(badgeColor.opacity(0.2), in: Capsule())
+                            .foregroundStyle(badgeColor)
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
@@ -33,7 +45,7 @@ struct CockpitView: View {
                         Circle()
                             .stroke(Color.white.opacity(0.1), lineWidth: 18)
                         Circle()
-                            .trim(from: 0, to: CGFloat(vm.battery.realSocPct / 100.0))
+                            .trim(from: 0, to: ringFraction)
                             .stroke(
                                 AngularGradient(
                                     colors: [.mint, .cyan, .green],
@@ -42,15 +54,15 @@ struct CockpitView: View {
                                 style: StrokeStyle(lineWidth: 18, lineCap: .round)
                             )
                             .rotationEffect(.degrees(-90))
-                            .animation(.spring(response: 0.6), value: vm.battery.realSocPct)
+                            .animation(.spring(response: 0.6), value: ringFraction)
 
                         VStack(spacing: 4) {
-                            Text(String(format: "%.1f%%", vm.battery.realSocPct))
+                            Text(vm.readout.soc)
                                 .font(.system(size: 44, weight: .bold, design: .rounded))
-                            Text(String(format: "Dash %.1f%% • %d GIDs", vm.battery.dashSocPct, vm.battery.gids))
+                            Text(vm.readout.dashLine)
                                 .font(.caption.monospaced())
                                 .foregroundStyle(.secondary)
-                            Text(String(format: "%.2f kWh usable", vm.battery.remainingKwh))
+                            Text(vm.readout.usable)
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.mint)
                         }
@@ -60,30 +72,107 @@ struct CockpitView: View {
 
                     // 4-Tile Live Electrical & Health Grid
                     LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
-                        MetricCard(title: "LIVE POWER", value: String(format: "%+.2f kW", vm.battery.powerKw), sub: String(format: "%.1f V • %.1f A", vm.battery.packVoltageV, vm.battery.packCurrentA), accent: vm.battery.powerKw < 0 ? .green : .cyan)
-                        MetricCard(title: "BATTERY SOH", value: String(format: "%.1f%%", vm.battery.sohPct), sub: String(format: "Hx %.1f%% • %.1f Ah", vm.battery.hxPct, vm.battery.ahr), accent: .mint)
-                        MetricCard(title: "PACK TEMP", value: String(format: "%.1f °C", vm.temps.avgC), sub: String(format: "Min %.0f° / Max %.0f°", vm.temps.minC, vm.temps.maxC), accent: .orange)
-                        MetricCard(title: "EST. RANGE", value: String(format: "%.0f km", LeafCANParser.estimateRangeKm(remainingKwh: vm.battery.remainingKwh)), sub: "Normal (155 Wh/km)", accent: .blue)
+                        MetricCard(title: "LIVE POWER", value: vm.readout.power, sub: vm.readout.powerSub, accent: (vm.battery?.powerKw ?? 0) < 0 ? .green : .cyan)
+                        MetricCard(title: "BATTERY SOH", value: vm.readout.soh, sub: vm.readout.sohSub, accent: .mint)
+                        MetricCard(title: "PACK TEMP", value: vm.readout.temp, sub: vm.readout.tempSub, accent: .orange)
+                        MetricCard(title: "EST. RANGE", value: vm.readout.range, sub: vm.readout.rangeSub, accent: .blue)
                     }
 
-                    // Quick TPMS Alert Strip
-                    let lowWheels = vm.tpms.lowPressureWheels()
+                    if vm.widenedScanOpen {
+                        Text("Tap your adapter in the list")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Text(ConnectFailureReason.classicBluetoothNote)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        NearbyDeviceList()
+                    }
+                    if vm.offerBluetoothSettings {
+                        Button("Open Settings") {
+                            #if canImport(UIKit)
+                            if let url = URL(string: UIApplication.openSettingsURLString) {
+                                UIApplication.shared.open(url)
+                            }
+                            #endif
+                        }
+                        .buttonStyle(.bordered)
+                    }
                     HStack {
-                        Image(systemName: lowWheels.isEmpty ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
-                            .foregroundStyle(lowWheels.isEmpty ? .green : .yellow)
-                        Text(lowWheels.isEmpty
-                             ? "All 4 Tires Healthy (FL \(String(format: "%.1f", vm.tpms.flPsi)) • FR \(String(format: "%.1f", vm.tpms.frPsi)) PSI)"
-                             : "Low Tire Pressure Alert: \(lowWheels.joined(separator: ", "))")
-                            .font(.footnote.weight(.medium))
+                        if let action = CockpitPrimaryAction.resolve(state: vm.cockpitState, demo: vm.demoEnabled) {
+                            switch action {
+                            case .connect:
+                                Button("Connect") { Task { await vm.connectSelectedAdapter() } }
+                                    .buttonStyle(.borderedProminent)
+                            case .disconnect:
+                                Button("Disconnect") {
+                                    if vm.isRecordingTrip {
+                                        confirmDisconnect = true
+                                    } else {
+                                        vm.disconnect()
+                                    }
+                                }
+                                .buttonStyle(.borderedProminent)
+                            }
+                        }
+                        Button("Log") { vm.showLog = true }
+                            .buttonStyle(.bordered)
                         Spacer()
                     }
-                    .padding(14)
-                    .background(lowWheels.isEmpty ? Color.green.opacity(0.12) : Color.yellow.opacity(0.14), in: RoundedRectangle(cornerRadius: 14))
+                    .confirmationDialog("Disconnect and close the trip?", isPresented: $confirmDisconnect, titleVisibility: .visible) {
+                        Button("Disconnect", role: .destructive) { vm.disconnect() }
+                        Button("Cancel", role: .cancel) {}
+                    }
+                    MarkEventBar(text: $markText)
+                    Text(vm.readout.tireLine)
+                        .font(.footnote.weight(.medium))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(14)
+                        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14))
                 }
                 .padding()
             }
             .navigationTitle("GitLeaf Cockpit")
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Log") { vm.showLog = true }
+                }
+            }
         }
+    }
+
+    private var statusColor: Color {
+        switch vm.cockpitState {
+        case .live: return .green
+        case .demo: return .orange
+        case .failed, .parseError, .noResponse, .stale: return .red
+        default: return .yellow
+        }
+    }
+
+    private var badgeTitle: String {
+        switch vm.cockpitState {
+        case .live: return "LIVE"
+        case .demo: return "DEMO"
+        default: return vm.readout.stateText.uppercased()
+        }
+    }
+
+    private var badgeColor: Color { statusColor }
+
+    /// The ring fill follows the numbers: hidden while the cockpit shows "—".
+    private var ringFraction: CGFloat {
+        guard vm.readout.showsValues, let soc = vm.battery?.realSocPct else { return 0 }
+        return CGFloat(soc / 100.0)
+    }
+
+    private var statusText: String {
+        if vm.cockpitState == .live {
+            return "\(vm.selectedAdapter?.displayName ?? "Adapter") • \(vm.latencyMs) ms"
+        }
+        if vm.cockpitState == .demo {
+            return "Simulated \(vm.selectedGeneration.displayName)"
+        }
+        return vm.readout.stateText
     }
 }
 

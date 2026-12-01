@@ -14,8 +14,20 @@ struct GitLeafApp: App {
     }
 }
 
+struct DemoModeBanner: View {
+    var body: some View {
+        Text("DEMO - simulated data, not your car")
+            .font(.caption.weight(.bold))
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+            .background(Color.orange)
+            .foregroundStyle(.black)
+    }
+}
+
 struct MainTabView: View {
     @EnvironmentObject var vm: GitLeafViewModel
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         TabView {
@@ -33,6 +45,18 @@ struct MainTabView: View {
 
             AdapterGarageView()
                 .tabItem { Label("Adapter", systemImage: "antenna.radiowaves.left.and.right") }
+        }
+        .sheet(isPresented: $vm.showLog) {
+            AdapterLogView()
+                .environmentObject(vm)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            switch phase {
+            case .active: vm.noteScenePhase("active")
+            case .inactive: vm.noteScenePhase("inactive")
+            case .background: vm.noteScenePhase("background")
+            @unknown default: vm.noteScenePhase("unknown")
+            }
         }
     }
 }
