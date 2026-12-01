@@ -176,7 +176,9 @@ jobs:
         run: |
           binary="Payload/GitLeaf.app/GitLeaf"
           forbidden="Clear All DTCs|Pedestrian|Auto Door Lock|Headlight|TPMS Sensor Registration|LeafSpy"
-          if matches=$(strings "$binary" | grep -E "$forbidden" || true); test -n "$matches"; then
+          # The frozen safety interlock switches on setHeadlightDelay, so that
+          # identifier stays in the binary. Every other match is a leaked label.
+          if matches=$(strings "$binary" | grep -E "$forbidden" | grep -v '^setHeadlightDelay$' || true); test -n "$matches"; then
             echo "Service-write labels leaked into the Release binary:"
             echo "$matches"
             exit 1
