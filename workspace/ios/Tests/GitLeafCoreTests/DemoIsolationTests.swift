@@ -15,11 +15,13 @@ final class DemoIsolationTests: XCTestCase {
 
     func testDemoToggleClearsAndDoesNotCountAsLiveHistory() {
         let store = TelemetryStore()
-        store.setDemoEnabled(true, generation: .ze1_40)
+        store.setDemoEnabled(true)
+        let snap = VirtualLeafTransport().sampleSnapshot(generation: .ze1_40)
+        store.replaceDemo(battery: snap.0, cells: snap.1, temps: snap.2, tpms: snap.3, vcm: snap.4, dtcs: snap.5)
         XCTAssertEqual(store.state, .demo)
         XCTAssertEqual(store.battery?.realSocPct, DemoLeafSnapshot.realSocPct)
         XCTAssertFalse(TelemetryPersistencePolicy.shouldPersistToHistory(sourceIsLiveAdapter: false, realAdapterActive: false))
-        store.setDemoEnabled(false, generation: .ze1_40)
+        store.setDemoEnabled(false)
         XCTAssertEqual(store.state, .idle)
         XCTAssertNil(store.battery)
         XCTAssertFalse(store.demoEnabled)

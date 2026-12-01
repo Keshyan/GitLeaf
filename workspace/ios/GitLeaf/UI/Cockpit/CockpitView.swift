@@ -91,15 +91,8 @@ struct CockpitView: View {
             }
             .navigationTitle("GitLeaf Cockpit")
             .sheet(isPresented: $vm.showLog) {
-                NavigationStack {
-                    ScrollView {
-                        Text(AppBuildInfo.current.logHeader + "\n" + vm.rawLogText)
-                            .font(.caption.monospaced())
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding()
-                    }
-                    .navigationTitle("Log")
-                }
+                AdapterLogView()
+                    .environmentObject(vm)
             }
         }
     }

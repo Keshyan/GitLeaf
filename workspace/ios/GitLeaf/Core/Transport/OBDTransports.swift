@@ -1,5 +1,8 @@
 import Foundation
 import Combine
+#if canImport(UIKit)
+import UIKit
+#endif
 #if canImport(CoreBluetooth)
 import CoreBluetooth
 #endif
@@ -667,14 +670,57 @@ public final class GitLeafViewModel: ObservableObject {
     @Published public var wifiHost: String = "192.168.0.10"
     @Published public var wifiPort: String = "35000"
     @Published public var statusBanner: String = "Not connected"
-    @Published public private(set) var rawLogLines: [String] = []
+    @Published public var adapterLog = AdapterLog()
+    public var connectAttempt = 0
     @Published public var scanAllBluetooth = false
     @Published public var showLog = false
     @Published public var cockpitState: CockpitConnectionState = .idle
     @Published public var demoEnabled = false
 
-    public var rawLogText: String { rawLogLines.joined(separator: "\n") }
+    public var rawLogText: String { adapterLog.rendered() }
+
+    public func clearAdapterLog() { adapterLog = AdapterLog() }
+
+    public func exportLogURL(redactAdapterName: Bool) -> URL {
+        let info = AppBuildInfo.current
+        let redactor = LogRedactor(redactAdapterName: redactAdapterName, adapterName: selectedAdapter?.displayName ?? "")
+        let header = AdapterLogExport.header(
+            info: info,
+            iosVersion: deviceSystemVersion,
+            deviceModel: deviceModelName,
+            adapterName: redactor.redact(selectedAdapter?.displayName ?? "—"),
+            tier: adapterTier.rawValue,
+            state: cockpitState.rawValue,
+            generation: selectedGeneration.displayName,
+            ati: store.lastATI,
+            at1: store.lastAT1,
+            capturedAt: Date()
+        )
+        let body = adapterLog.rendered(redactor: redactor)
+        let name = AdapterLogExport.fileName(date: Date(), version: info.marketingVersion, commit: info.gitCommit)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        try? AdapterLogExport.document(header: header, body: body).write(to: url, atomically: true, encoding: .utf8)
+        return url
+    }
+
+    private var deviceSystemVersion: String {
+        #if canImport(UIKit)
+        return UIDevice.current.systemVersion
+        #else
+        return "—"
+        #endif
+    }
+
+    private var deviceModelName: String {
+        #if canImport(UIKit)
+        return UIDevice.current.model
+        #else
+        return "—"
+        #endif
+    }
     public var readout: CockpitReadout { store.readout(generation: selectedGeneration) }
+    public var lastATIReply: String { store.lastATI }
+    public var lastAT1Reply: String { store.lastAT1 }
 
     @Published public var battery: LeafBatterySummary?
     @Published public var cells: LeafCellPack?
@@ -718,7 +764,11 @@ public final class GitLeafViewModel: ObservableObject {
     }
 
     private func syncStore() {
+        let previousState = cockpitState
         cockpitState = store.state
+        if previousState != cockpitState {
+            appendTrace("EVT", "state \(previousState.rawValue) -> \(cockpitState.rawValue)")
+        }
         demoEnabled = store.demoEnabled
         battery = store.battery
         cells = store.cells
@@ -861,7 +911,9 @@ public final class GitLeafViewModel: ObservableObject {
     public func setDemoEnabled(_ enabled: Bool) async {
         if enabled {
             disconnect()
-            store.setDemoEnabled(true, generation: selectedGeneration)
+            store.setDemoEnabled(true)
+            let snap = simulator.sampleSnapshot(generation: selectedGeneration)
+            store.replaceDemo(battery: snap.0, cells: snap.1, temps: snap.2, tpms: snap.3, vcm: snap.4, dtcs: snap.5)
             syncStore()
             try? await simulator.connect()
             activeTransport = simulator
@@ -888,6 +940,8 @@ public final class GitLeafViewModel: ObservableObject {
         disconnect()
         store.rememberAdapter(id: selectedAdapter.id)
         UserDefaults.standard.set(selectedAdapter.id, forKey: AdapterSelectionStore.defaultsKey)
+        connectAttempt += 1
+        adapterLog.markConnectAttempt(connectAttempt)
         store.beginScan()
         syncStore()
         switch selectedAdapter.transport {
@@ -1151,6 +1205,18 @@ public final class GitLeafViewModel: ObservableObject {
         do {
             let response = try await transport.sendCommand(command)
             appendTrace("RX", response)
+            switch AdapterReplyClassifier.classify(.success(response)) {
+            case .battery:
+                appendTrace("EVT", "decode OK battery")
+            case .tpms:
+                appendTrace("EVT", "decode OK tpms")
+            case .noData:
+                appendTrace("EVT", "decode NO DATA")
+            case .garbage:
+                appendTrace("ERR", "parse error: response was not a Leaf frame")
+            case .timeout:
+                break
+            }
             return response
         } catch {
             appendTrace("RX", "ERROR \(error.localizedDescription)")
@@ -1196,9 +1262,8 @@ public final class GitLeafViewModel: ObservableObject {
     }
 
     private func appendTrace(_ direction: String, _ text: String) {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm:ss.SSS"
-        rawLogLines = OBDTrace.appending(rawLogLines, stamp: formatter.string(from: Date()), direction: direction, text: text)
+        let kind = AdapterLogKind(rawValue: direction) ?? .evt
+        adapterLog.append(kind: kind, text: text, now: Date())
     }
 
     /// VCM speed, gear, and ambient (`0x797`), plus cluster odometer (`0x743`).
@@ -1254,7 +1319,9 @@ public final class GitLeafViewModel: ObservableObject {
 
     public func refreshTelemetry() {
         if demoEnabled {
-            store.setDemoEnabled(true, generation: selectedGeneration)
+            store.setDemoEnabled(true)
+            let snap = simulator.sampleSnapshot(generation: selectedGeneration)
+            store.replaceDemo(battery: snap.0, cells: snap.1, temps: snap.2, tpms: snap.3, vcm: snap.4, dtcs: snap.5)
             syncStore()
         } else if isRealAdapterConnected {
             Task { await self.pollOnce() }

@@ -249,6 +249,10 @@ final class GitLeafCoreTests: XCTestCase {
             LiveDisplayPolicy.phase(realAdapterConnected: false, hasDecodedLiveBattery: false, demoTransportActive: true),
             .demo
         )
-        XCTAssertEqual(OBDTrace.appending(Array(repeating: "x", count: 200), stamp: "00:00:00.000", direction: "TX", text: "21 01").count, 200)
+        var log = AdapterLog()
+        for index in 0..<200 {
+            log.append(kind: .tx, text: "21 01 \(index)", now: Date(timeIntervalSince1970: Double(index)))
+        }
+        XCTAssertEqual(log.entries.count, 200)
     }
 }

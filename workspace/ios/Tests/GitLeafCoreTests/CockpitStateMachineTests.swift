@@ -33,6 +33,13 @@ final class CockpitStateMachineTests: XCTestCase {
 
     func testNonDemoStatesHideSeedLiterals() {
         let forbidden = ["76.5", "77.7", "343", "26.58", "4.61", "368.4", "12.5", "89.4", "84.2", "99.3", "162", "Low Tire", "RR"]
+        let demoSeed = CockpitReadings(
+            realSocPct: 76.5, dashSocPct: 77.7, gids: 343, remainingKwh: 26.58,
+            powerKw: 4.61, packVoltageV: 368.4, packCurrentA: 12.5,
+            sohPct: 89.4, hxPct: 84.2, ahr: 99.3,
+            tempAvgC: 18, tempMinC: 17, tempMaxC: 19,
+            flPsi: 36, frPsi: 36.25, rlPsi: 35.5, rrPsi: 31, rangeKm: 162
+        )
         let liveReadings = CockpitReadings(
             realSocPct: 54.2, dashSocPct: 53.5, gids: 210, remainingKwh: 16.28,
             powerKw: 1.2, packVoltageV: 360, packCurrentA: 3.3,
@@ -41,13 +48,13 @@ final class CockpitStateMachineTests: XCTestCase {
             flPsi: 38, frPsi: 38, rlPsi: 37, rrPsi: 37, rangeKm: 100
         )
         for state in CockpitConnectionState.allCases where state != .demo {
-            let readings = state == .live ? liveReadings : CockpitReadings.demoSeed
+            let readings = state == .live ? liveReadings : demoSeed
             let text = CockpitDisplay.readout(state: state, readings: readings).renderedLines.joined(separator: "\n")
             for literal in forbidden {
                 XCTAssertFalse(text.contains(literal), "\(state) rendered \(literal)")
             }
         }
-        let demo = CockpitDisplay.readout(state: .demo, readings: .demoSeed).renderedLines.joined(separator: "\n")
+        let demo = CockpitDisplay.readout(state: .demo, readings: demoSeed).renderedLines.joined(separator: "\n")
         XCTAssertTrue(demo.contains("76.5"))
         XCTAssertTrue(demo.contains("Low Tire"))
     }

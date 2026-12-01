@@ -147,27 +147,6 @@ public struct CockpitReadings: Equatable, Sendable {
         self.rrPsi = rrPsi
         self.rangeKm = rangeKm
     }
-
-    public static let demoSeed = CockpitReadings(
-        realSocPct: DemoLeafSnapshot.realSocPct,
-        dashSocPct: DemoLeafSnapshot.dashSocPct,
-        gids: DemoLeafSnapshot.gids(maxGids: 502),
-        remainingKwh: 26.58,
-        powerKw: DemoLeafSnapshot.powerKw,
-        packVoltageV: DemoLeafSnapshot.packVoltageV,
-        packCurrentA: DemoLeafSnapshot.packCurrentA,
-        sohPct: DemoLeafSnapshot.sohPct,
-        hxPct: DemoLeafSnapshot.hxPct,
-        ahr: DemoLeafSnapshot.ahr,
-        tempAvgC: 18,
-        tempMinC: 17,
-        tempMaxC: 19,
-        flPsi: 36,
-        frPsi: 36.25,
-        rlPsi: 35.5,
-        rrPsi: DemoLeafSnapshot.rrPsi,
-        rangeKm: 162
-    )
 }
 
 public struct CockpitReadout: Equatable, Sendable {
@@ -366,17 +345,10 @@ public final class TelemetryStore {
         recompute()
     }
 
-    public func setDemoEnabled(_ enabled: Bool, generation: LeafGeneration, now: Date = Date()) {
+    public func setDemoEnabled(_ enabled: Bool, now: Date = Date()) {
         demoEnabled = enabled
         if enabled {
             link = .ready
-            let snap = VirtualLeafTransport().sampleSnapshot(generation: generation)
-            battery = snap.0
-            cells = snap.1
-            temps = snap.2
-            tpms = snap.3
-            vcm = snap.4
-            dtcs = snap.5
             lastDecodeAt = now
             consecutiveFailures = 0
         } else {
@@ -385,7 +357,7 @@ public final class TelemetryStore {
             lastDecodeAt = nil
             consecutiveFailures = 0
         }
-        recompute()
+        recompute(now: now)
     }
 
     public func beginScan() {

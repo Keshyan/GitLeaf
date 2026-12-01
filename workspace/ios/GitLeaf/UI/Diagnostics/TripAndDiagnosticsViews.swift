@@ -139,6 +139,8 @@ struct DiagnosticsServiceView: View {
                         }
                         .frame(maxHeight: 280)
                     }
+                    Button("Clear Log") { vm.clearAdapterLog() }
+                        .disabled(vm.rawLogText.isEmpty)
                     Button {
                         UIPasteboard.general.string = vm.rawLogText
                         feedbackMessage = "Raw log copied."

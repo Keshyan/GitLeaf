@@ -182,19 +182,3 @@ public enum ELMResponseRecovery {
     }
 }
 
-public enum OBDTrace {
-    public static let capacity = 200
-
-    public static func appending(_ lines: [String], stamp: String, direction: String, text: String) -> [String] {
-        let flattened = text
-            .replacingOccurrences(of: "\r", with: " ")
-            .replacingOccurrences(of: "\n", with: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        var next = lines
-        next.append("\(stamp) \(direction) \(flattened)")
-        if next.count > capacity {
-            next.removeFirst(next.count - capacity)
-        }
-        return next
-    }
-}
