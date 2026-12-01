@@ -189,15 +189,17 @@ struct DiagnosticsServiceView: View {
                     }
                 }
 
-                Section("Diagnostic Trouble Codes (\(vm.dtcs.count))") {
-                    if vm.cockpitState != .live && vm.cockpitState != .demo {
-                        Text("Waiting for car data")
+                Section("Diagnostic Trouble Codes") {
+                    switch vm.dtcRead {
+                    case .notRead:
+                        Text("DTCs not read").foregroundStyle(.secondary)
+                    case .notSupported:
+                        Text("Not supported by this ECU").foregroundStyle(.secondary)
+                    case .positiveNone:
+                        Text("Battery computer: no stored DTCs (other ECUs not read)")
                             .foregroundStyle(.secondary)
-                    } else if vm.dtcs.isEmpty {
-                        Label("All ECUs Clean — 0 Active DTCs", systemImage: "checkmark.circle.fill")
-                            .foregroundStyle(.green)
-                    } else {
-                        ForEach(vm.dtcs) { dtc in
+                    case .positive(let found):
+                        ForEach(found) { dtc in
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack {
                                     Text("\(dtc.ecu) • \(dtc.code)")

@@ -909,6 +909,7 @@ public final class GitLeafViewModel: ObservableObject {
     @Published public var tpms: LeafTPMS?
     @Published public var vcm: LeafVCMState?
     @Published public var dtcs: [DTCEntry] = []
+    @Published public var dtcRead: DTCReadResult = .notRead
 
     @Published public var sohHistory: [SOHSnapshot] = []
     @Published public var trips: [TripRecord] = []
@@ -968,6 +969,7 @@ public final class GitLeafViewModel: ObservableObject {
         publish(store.tpms, to: \.tpms)
         publish(store.vcm, to: \.vcm)
         publish(store.dtcs, to: \.dtcs)
+        publish(store.dtcRead, to: \.dtcRead)
         let caption = CockpitDisplay.stateText(store.state)
         let banner = store.statusHint.map { "\(caption)\n\($0)" } ?? caption
         publish(banner, to: \.statusBanner)
@@ -1421,8 +1423,9 @@ public final class GitLeafViewModel: ObservableObject {
 
             if let rawDTC = await queryISO(transport, "19 02 FF"),
                let dtcBytes = try? assembler.assemble(rawELMResponse: rawDTC, expectedRxID: 0x7BB) {
-                store.applyDTCs(LeafCANParser.decodeUDSDTCs(dtcBytes, ecu: "LBC"))
-                sawLive = true
+                store.noteDTCRead(DTCReadResult.interpret(dtcBytes, ecu: "LBC"))
+            } else {
+                store.noteDTCRead(.notRead)
             }
         } else {
             store.ingest(result: .failure(OBDTransportError.timeout))

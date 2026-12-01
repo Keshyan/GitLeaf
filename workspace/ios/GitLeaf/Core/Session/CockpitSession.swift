@@ -368,6 +368,7 @@ public final class TelemetryStore {
     public private(set) var tpms: LeafTPMS?
     public private(set) var vcm: LeafVCMState?
     public private(set) var dtcs: [DTCEntry] = []
+    public private(set) var dtcRead: DTCReadResult = .notRead
     public private(set) var consecutiveFailures = 0
     public private(set) var lastDecodeAt: Date?
     public private(set) var link: CockpitStateMachine.Input.Link = .idle
@@ -587,6 +588,7 @@ public final class TelemetryStore {
         self.tpms = tpms
         self.vcm = vcm
         self.dtcs = dtcs
+        dtcRead = dtcs.isEmpty ? .positiveNone : .positive(dtcs)
         lastDecodeAt = now
         link = .ready
         recompute(now: now)
@@ -594,7 +596,17 @@ public final class TelemetryStore {
 
     public func applyDTCs(_ value: [DTCEntry], now: Date = Date()) {
         guard !demoEnabled else { return }
-        dtcs = value
+        noteDTCRead(value.isEmpty ? .positiveNone : .positive(value))
+    }
+
+    public func noteDTCRead(_ result: DTCReadResult) {
+        guard !demoEnabled else { return }
+        dtcRead = result
+        if case .positive(let found) = result {
+            dtcs = found
+        } else {
+            dtcs = []
+        }
     }
 
     public func readings(generation: LeafGeneration, now: Date = Date()) -> CockpitReadings {
@@ -680,6 +692,7 @@ public final class TelemetryStore {
         tpms = nil
         vcm = nil
         dtcs = []
+        dtcRead = .notRead
         hasFreshBatteryDecode = false
         group1ThisPoll = false
         statusHint = nil

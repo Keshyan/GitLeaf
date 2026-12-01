@@ -82,6 +82,16 @@ jobs:
           print("Test deletions are limited to AdapterLog cap lines")
           PY
 
+      - name: DTC copy does not claim every computer is clean
+        working-directory: ${{ github.workspace }}
+        run: |
+          phrase=$(printf '%s %s' "All ECUs" "Clean")
+          if grep -RIn --exclude-dir=.git "$phrase" . ; then
+            echo "Found a claim that every ECU is clean"
+            exit 1
+          fi
+          echo "No all-ECU-clean claim"
+
       - name: Run Swift Package Core Unit Tests
         run: swift test --enable-code-coverage
 
