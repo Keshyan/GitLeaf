@@ -30,7 +30,7 @@ final class DemoIsolationTests: XCTestCase {
     func testDisconnectAndFailureClearTelemetry() {
         let store = TelemetryStore()
         store.markReady()
-        store.ingest(.success("7BB 06 61 0E 90 91 8E 7C 00\r>"))
+        store.ingest(result: .success("7BB 06 61 0E 90 91 8E 7C 00\r>"))
         XCTAssertEqual(store.state, .live)
         store.disconnect()
         XCTAssertEqual(store.state, .idle)

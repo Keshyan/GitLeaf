@@ -27,7 +27,7 @@ final class FakeAdapterSessionTests: XCTestCase {
             do {
                 _ = try await transport.sendCommand("02 21 01")
             } catch {
-                store.ingest(.failure(error))
+                store.ingest(result: .failure(error))
             }
         }
         XCTAssertNil(store.battery)
@@ -43,7 +43,7 @@ final class FakeAdapterSessionTests: XCTestCase {
         let response = try await transport.sendCommand("02 21 01")
         let store = TelemetryStore()
         store.markReady()
-        store.ingest(.success(response))
+        store.ingest(result: .success(response))
         XCTAssertEqual(store.state, .waitingForData)
         XCTAssertNil(store.battery)
     }
@@ -51,7 +51,7 @@ final class FakeAdapterSessionTests: XCTestCase {
     func testGarbageIsParseError() {
         let store = TelemetryStore()
         store.markReady()
-        store.ingest(.success("?? not a frame\r>"))
+        store.ingest(result: .success("?? not a frame\r>"))
         XCTAssertEqual(store.state, .parseError)
         XCTAssertNil(store.battery)
     }
@@ -59,7 +59,7 @@ final class FakeAdapterSessionTests: XCTestCase {
     func testExisting7BBFrameBecomesLiveWithNonDemoNumbers() {
         let store = TelemetryStore()
         store.markReady()
-        store.ingest(.success("7BB 06 61 0E A0 A0 A0 A0 00\r>"))
+        store.ingest(result: .success("7BB 06 61 0E A0 A0 A0 A0 00\r>"))
         XCTAssertEqual(store.state, .live)
         XCTAssertNil(store.battery)
         XCTAssertNotEqual(store.tpms?.rrPsi, DemoLeafSnapshot.rrPsi)
