@@ -22,14 +22,14 @@ final class AdapterLogTests: XCTestCase {
         log.append(kind: .evt, text: "ATZ", now: Date(timeIntervalSince1970: 2))
         log.finishPreamble()
         let started = Date()
-        for index in 0..<5_000 {
+        for index in 0..<6_000 {
             log.append(kind: .tx, text: "02 21 01 \(index)", now: Date(timeIntervalSince1970: 3 + Double(index)))
         }
         XCTAssertLessThan(Date().timeIntervalSince(started), 0.5)
         XCTAssertLessThanOrEqual(log.entries.count, AdapterLog.maxPreambleLines + AdapterLog.maxLines)
         XCTAssertTrue(log.rendered().contains("Scan start filter FFF0"))
         XCTAssertTrue(log.rendered().contains("ATZ"))
-        XCTAssertEqual(log.appendSerial, 5_002)
+        XCTAssertEqual(log.appendSerial, 6_002)
         XCTAssertGreaterThan(log.appendSerial, log.entries.count)
     }
 

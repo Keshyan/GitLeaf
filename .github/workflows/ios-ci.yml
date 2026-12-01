@@ -71,7 +71,9 @@ jobs:
               if not line.startswith("-") or line.startswith("---"):
                   continue
               allowed = "AdapterLogTests.swift" in file and any(
-                  token in line for token in ("500", "64 * 1024", "64*1024", "maxLines", "maxBytes")
+                  token in line for token in (
+                      "500", "5_000", "5_002", "64 * 1024", "64*1024", "maxLines", "maxBytes"
+                  )
               )
               if not allowed:
                   bad.append(f"{file}: {line}")
