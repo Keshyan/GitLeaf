@@ -15,7 +15,9 @@ public struct AppBuildInfo: Equatable, Sendable {
         self.gitCommit = Self.filled(gitCommit)
     }
 
-    public static func current(bundle: Bundle = .main) -> AppBuildInfo {
+    public static var current: AppBuildInfo { reading() }
+
+    public static func reading(bundle: Bundle = .main) -> AppBuildInfo {
         AppBuildInfo(
             marketingVersion: bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
             buildNumber: bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
