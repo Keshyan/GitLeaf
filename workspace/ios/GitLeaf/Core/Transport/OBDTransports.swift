@@ -1578,6 +1578,7 @@ public final class GitLeafViewModel: ObservableObject {
     }
 
     public func executeServiceCommand(_ command: ServiceCommandType, confirmed: Bool) async -> Result<String, Error> {
+        #if DEBUG
         do {
             guard isConnected else {
                 return .failure(OBDTransportError.notConnected)
@@ -1589,16 +1590,21 @@ public final class GitLeafViewModel: ObservableObject {
                 userConfirmed: confirmed
             )
             let hex = bytes.map { String(format: "%02X", $0) }.joined(separator: " ")
-            if let transport = activeTransport {
-                _ = try await sendLogged(transport, String(format: "ATSH %03X", txID))
-                _ = try await sendLogged(transport, LeafELMFraming.pciPrefixed(hex))
-                await pollOnce()
-            } else {
+            guard let transport = activeTransport else {
                 return .failure(OBDTransportError.notConnected)
             }
-            return .success("\(command.rawValue) completed safely.")
+            _ = try await sendLogged(transport, String(format: "ATSH %03X", txID))
+            let reply = try await sendLogged(transport, LeafELMFraming.pciPrefixed(hex))
+            if ServiceReply.isNegative(reply) {
+                return .failure(ServiceCommandsDisabled.refused)
+            }
+            await pollOnce()
+            return .success("\(command.controlTitle) completed safely.")
         } catch {
             return .failure(error)
         }
+        #else
+        return .failure(ServiceCommandsDisabled.disabled)
+        #endif
     }
 }

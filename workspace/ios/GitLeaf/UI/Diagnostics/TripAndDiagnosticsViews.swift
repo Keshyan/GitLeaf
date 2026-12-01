@@ -132,7 +132,9 @@ private struct RangeRow: View {
 
 struct DiagnosticsServiceView: View {
     @EnvironmentObject var vm: GitLeafViewModel
+    #if DEBUG
     @State private var pendingCommand: ServiceCommandType?
+    #endif
     @State private var feedbackMessage: String?
 
     var body: some View {
@@ -215,10 +217,11 @@ struct DiagnosticsServiceView: View {
                     }
                 }
 
+                #if DEBUG
                 Section("LeafSpy Pro Service Controls (Park-Only Interlock)") {
                     Toggle("Safe Read-Only Mode", isOn: $vm.readOnlySafeMode)
                     ForEach(ServiceCommandType.allCases) { cmd in
-                        Button(cmd.rawValue) {
+                        Button(cmd.controlTitle) {
                             pendingCommand = cmd
                         }
                         .disabled(vm.readOnlySafeMode)
@@ -227,6 +230,7 @@ struct DiagnosticsServiceView: View {
                         Text(msg).font(.caption).foregroundStyle(.mint)
                     }
                 }
+                #endif
             }
             .navigationTitle("Diagnostics & Service")
             .toolbar {
@@ -234,13 +238,14 @@ struct DiagnosticsServiceView: View {
                     Button("Log") { vm.showLog = true }
                 }
             }
+            #if DEBUG
             .confirmationDialog(
                 "Confirm ECU Service Command",
                 isPresented: Binding(get: { pendingCommand != nil }, set: { if !$0 { pendingCommand = nil } }),
                 titleVisibility: .visible
             ) {
                 if let cmd = pendingCommand {
-                    Button("Execute \(cmd.rawValue)", role: .destructive) {
+                    Button("Execute \(cmd.controlTitle)", role: .destructive) {
                         Task {
                             let res = await vm.executeServiceCommand(cmd, confirmed: true)
                             switch res {
@@ -253,6 +258,7 @@ struct DiagnosticsServiceView: View {
             } message: {
                 Text("Requires Park (P), 0 km/h, and Safe Read-Only Mode disabled.")
             }
+            #endif
         }
     }
 }

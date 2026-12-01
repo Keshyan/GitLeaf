@@ -284,11 +284,36 @@ public struct DTCEntry: Identifiable, Sendable, Equatable {
 }
 
 public enum ServiceCommandType: String, CaseIterable, Identifiable, Sendable {
-    case clearDTCs = "Clear All DTCs"
-    case toggleVSP = "Toggle VSP Pedestrian Sound"
-    case setAutoDoorLock = "Configure Auto Door Lock"
-    case setHeadlightDelay = "Set Headlight Off Delay"
-    case registerTPMS = "Start TPMS Sensor Registration"
+    case clearDTCs
+    case toggleVSP
+    case setAutoDoorLock
+    case setHeadlightDelay
+    case registerTPMS
 
     public var id: String { rawValue }
+
+    #if DEBUG
+    /// Shown only in debug builds. Release binaries do not contain these labels.
+    public var controlTitle: String {
+        switch self {
+        case .clearDTCs: return "Clear All DTCs"
+        case .toggleVSP: return "Toggle VSP Pedestrian Sound"
+        case .setAutoDoorLock: return "Configure Auto Door Lock"
+        case .setHeadlightDelay: return "Set Headlight Off Delay"
+        case .registerTPMS: return "Start TPMS Sensor Registration"
+        }
+    }
+    #endif
+}
+
+public enum ServiceCommandsDisabled: Error, LocalizedError {
+    case disabled
+    case refused
+
+    public var errorDescription: String? {
+        switch self {
+        case .disabled: return "Service commands are disabled in this build"
+        case .refused: return "The car refused the service command."
+        }
+    }
 }

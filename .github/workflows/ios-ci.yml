@@ -160,6 +160,17 @@ jobs:
           test "$COMMIT" = "$SHORT"
           test "$COMMIT" != "dev"
 
+      - name: Release binary hides service-write labels
+        run: |
+          binary="Payload/GitLeaf.app/GitLeaf"
+          forbidden="Clear All DTCs|Pedestrian|Auto Door Lock|Headlight|TPMS Sensor Registration|LeafSpy"
+          if matches=$(strings "$binary" | grep -E "$forbidden" || true); test -n "$matches"; then
+            echo "Service-write labels leaked into the Release binary:"
+            echo "$matches"
+            exit 1
+          fi
+          echo "Release binary has no service-write labels"
+
       - name: Upload Unsigned IPA Artifact
         uses: actions/upload-artifact@v4
         with:
