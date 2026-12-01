@@ -3,6 +3,32 @@ import SwiftUI
 import UIKit
 #endif
 
+struct NearbyDeviceList: View {
+    @EnvironmentObject var vm: GitLeafViewModel
+
+    var body: some View {
+        ForEach(vm.nearbyDevices) { device in
+            Button {
+                vm.connectDiscovered(device.id)
+            } label: {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(device.name)
+                            .font(.subheadline.weight(.semibold))
+                        Text(device.matched ? "Known adapter" : "Tap to connect this device")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Text("\(device.rssi)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+}
+
 struct AdapterGarageView: View {
     @EnvironmentObject var vm: GitLeafViewModel
 
@@ -49,25 +75,7 @@ struct AdapterGarageView: View {
                 }
                 if !vm.nearbyDevices.isEmpty {
                     Section("Nearby Bluetooth devices") {
-                        ForEach(vm.nearbyDevices) { device in
-                            Button {
-                                vm.connectDiscovered(device.id)
-                            } label: {
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(device.name)
-                                            .font(.subheadline.weight(.semibold))
-                                        Text(device.matched ? "Known adapter" : "Tap to connect this device")
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                    Text("\(device.rssi)")
-                                        .font(.caption.monospacedDigit())
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                        }
+                        NearbyDeviceList()
                     }
                 }
                 Toggle("Demo mode", isOn: Binding(

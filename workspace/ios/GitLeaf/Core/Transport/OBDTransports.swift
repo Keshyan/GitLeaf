@@ -118,6 +118,7 @@ public final class BLEOBDTransport: NSObject, OBDTransport, CBCentralManagerDele
     public var trace: ((String, String) -> Void)?
     public var onDeviceDiscovered: ((DiscoveredBluetoothDevice) -> Void)?
     public var onLinkLost: ((String) -> Void)?
+    public var onWidenedScan: (() -> Void)?
     public var commandTimeout: TimeInterval = OBDTiming.commandTimeoutSeconds
     private var phaseTicket = 0
     private var acceptedPeripheral = false
@@ -317,8 +318,12 @@ public final class BLEOBDTransport: NSObject, OBDTransport, CBCentralManagerDele
             case .scan:
                 startScan(central, filtered: !scanAllDevices)
             }
-        } else if central.state == .poweredOff || central.state == .unauthorized || central.state == .unsupported {
-            finishConnect(.failure(OBDTransportError.bluetoothUnavailable))
+        } else if central.state == .poweredOff {
+            finishConnect(.failure(OBDTransportError.connectionFailed("Bluetooth is powered off.")))
+        } else if central.state == .unauthorized {
+            finishConnect(.failure(OBDTransportError.connectionFailed("Bluetooth is unauthorized.")))
+        } else if central.state == .unsupported {
+            finishConnect(.failure(OBDTransportError.connectionFailed("Bluetooth is unsupported.")))
         }
     }
 
@@ -333,6 +338,7 @@ public final class BLEOBDTransport: NSObject, OBDTransport, CBCentralManagerDele
                 guard let self, self.connectOpen, self.phaseTicket == ticket, !self.acceptedPeripheral else { return }
                 self.trace?("EVT", "Filtered scan had no match; scanning all Bluetooth devices")
                 self.scanAllDevices = true
+                self.onWidenedScan?()
                 self.startScan(central, filtered: false)
             }
         } else {
@@ -843,7 +849,8 @@ public final class GitLeafViewModel: ObservableObject {
     @Published public var elevationGainM: Double = 0.0
     @Published public var wifiHost: String = "192.168.0.10"
     @Published public var wifiPort: String = "35000"
-    @Published public var statusBanner: String = "Not connected"
+    @Published public var widenedScanOpen = false
+    @Published public var offerBluetoothSettings = false
     @Published public var adapterLog = AdapterLog()
     public var connectAttempt = 0
     @Published public var scanAllBluetooth = false
@@ -971,9 +978,6 @@ public final class GitLeafViewModel: ObservableObject {
         publish(store.signals, to: \.signals)
         publish(store.dtcs, to: \.dtcs)
         publish(store.dtcRead, to: \.dtcRead)
-        let caption = CockpitDisplay.stateText(store.state)
-        let banner = store.statusHint.map { "\(caption)\n\($0)" } ?? caption
-        publish(banner, to: \.statusBanner)
         hasLiveBattery = CockpitStateMachine.countsAsLive(store.state)
     }
 
@@ -1170,6 +1174,14 @@ public final class GitLeafViewModel: ObservableObject {
                 }
             }
         }
+        ble.onWidenedScan = { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                self.widenedScanOpen = true
+                self.store.notePollProblem("Tap your adapter in the list")
+                self.syncStore()
+            }
+        }
         ble.onLinkLost = { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
@@ -1203,20 +1215,27 @@ public final class GitLeafViewModel: ObservableObject {
             syncStore()
             startLivePolling()
         } catch {
-            appendTrace("ERR", error.localizedDescription)
-            store.failConnection()
-            syncStore()
-            activeTransport = nil
-            isConnected = false
+            reportConnectFailure(error)
         }
         #endif
     }
 
+    private func reportConnectFailure(_ error: Error) {
+        let reason = ConnectFailureReason.from(error: error)
+        appendTrace("ERR", error.localizedDescription)
+        offerBluetoothSettings = reason.opensSettings
+        widenedScanOpen = false
+        store.failConnection(keeping: reason.hint)
+        syncStore()
+        activeTransport = nil
+        isConnected = false
+    }
+
     public func connectSelectedAdapter() async {
-        guard let selectedAdapter, selectedAdapter.transport != .virtual else {
-            statusBanner = "Choose an adapter"
-            return
-        }
+        let selectedAdapter = ConnectSelection.adapter(selected: selectedAdapter)
+        self.selectedAdapter = selectedAdapter
+        offerBluetoothSettings = false
+        widenedScanOpen = false
         disconnect()
         store.rememberAdapter(id: selectedAdapter.id)
         UserDefaults.standard.set(selectedAdapter.id, forKey: AdapterSelectionStore.defaultsKey)
@@ -1250,11 +1269,7 @@ public final class GitLeafViewModel: ObservableObject {
                 syncStore()
                 startLivePolling()
             } catch {
-                appendTrace("ERR", error.localizedDescription)
-                store.failConnection()
-                syncStore()
-                activeTransport = nil
-                isConnected = false
+                reportConnectFailure(error)
             }
             #endif
         case .mfiEA:
@@ -1273,20 +1288,21 @@ public final class GitLeafViewModel: ObservableObject {
                 syncStore()
                 startLivePolling()
             } catch {
-                appendTrace("ERR", error.localizedDescription)
-                store.failConnection()
-                syncStore()
-                activeTransport = nil
-                isConnected = false
+                reportConnectFailure(error)
             }
             #else
-            statusBanner = "MFi ExternalAccessory is supported on physical iOS devices."
+            store.notePollProblem("MFi ExternalAccessory is supported on physical iOS devices.")
+            syncStore()
             #endif
         }
     }
 
     private func initializeELM327(on transport: OBDTransport) async throws {
-        _ = try await sendLogged(transport, "ATZ")
+        do {
+            _ = try await sendLogged(transport, "ATZ")
+        } catch {
+            throw OBDTransportError.connectionFailed("Timed out waiting for the first ATZ.")
+        }
         try await Task.sleep(nanoseconds: 800_000_000)
         for cmd in ["ATE0", "ATL0", "ATS0", "ATH1", "ATSP6", "ATCAF0"] {
             _ = try await sendLogged(transport, cmd)

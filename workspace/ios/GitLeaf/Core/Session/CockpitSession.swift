@@ -442,9 +442,12 @@ public final class TelemetryStore {
         recompute()
     }
 
-    public func failConnection() {
+    public func failConnection(keeping hint: String? = nil) {
         guard !demoEnabled else { return }
         clearValues()
+        if let hint {
+            statusHint = hint
+        }
         link = .failed
         lastDecodeAt = nil
         consecutiveFailures = 0

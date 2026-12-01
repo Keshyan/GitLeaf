@@ -1,4 +1,7 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 struct CockpitView: View {
     @EnvironmentObject var vm: GitLeafViewModel
@@ -80,6 +83,25 @@ struct CockpitView: View {
                         MetricCard(title: "EST. RANGE", value: vm.readout.range, sub: vm.readout.rangeSub, accent: .blue)
                     }
 
+                    if vm.widenedScanOpen {
+                        Text("Tap your adapter in the list")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Text(ConnectFailureReason.classicBluetoothNote)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        NearbyDeviceList()
+                    }
+                    if vm.offerBluetoothSettings {
+                        Button("Open Settings") {
+                            #if canImport(UIKit)
+                            if let url = URL(string: UIApplication.openSettingsURLString) {
+                                UIApplication.shared.open(url)
+                            }
+                            #endif
+                        }
+                        .buttonStyle(.bordered)
+                    }
                     HStack {
                         Button("Connect") { Task { await vm.connectSelectedAdapter() } }
                             .buttonStyle(.borderedProminent)
