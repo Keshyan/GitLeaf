@@ -27,6 +27,7 @@ struct DemoModeBanner: View {
 
 struct MainTabView: View {
     @EnvironmentObject var vm: GitLeafViewModel
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         TabView {
@@ -48,6 +49,14 @@ struct MainTabView: View {
         .sheet(isPresented: $vm.showLog) {
             AdapterLogView()
                 .environmentObject(vm)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            switch phase {
+            case .active: vm.noteScenePhase("active")
+            case .inactive: vm.noteScenePhase("inactive")
+            case .background: vm.noteScenePhase("background")
+            @unknown default: vm.noteScenePhase("unknown")
+            }
         }
     }
 }
