@@ -42,6 +42,11 @@ struct AdapterGarageView: View {
 
                 if vm.demoEnabled { DemoModeBanner() }
                 Toggle("Not listed? Scan all Bluetooth devices", isOn: $vm.scanAllBluetooth)
+                if vm.hasSavedBluetoothAdapter {
+                    Button("Forget adapter", role: .destructive) {
+                        vm.forgetSavedAdapter()
+                    }
+                }
                 if !vm.nearbyDevices.isEmpty {
                     Section("Nearby Bluetooth devices") {
                         ForEach(vm.nearbyDevices) { device in

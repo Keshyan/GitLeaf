@@ -29,6 +29,8 @@ final class AdapterLogTests: XCTestCase {
         XCTAssertLessThanOrEqual(log.entries.count, AdapterLog.maxPreambleLines + AdapterLog.maxLines)
         XCTAssertTrue(log.rendered().contains("Scan start filter FFF0"))
         XCTAssertTrue(log.rendered().contains("ATZ"))
+        XCTAssertEqual(log.appendSerial, 5_002)
+        XCTAssertGreaterThan(log.appendSerial, log.entries.count)
     }
 
     func testRedactionPatterns() {

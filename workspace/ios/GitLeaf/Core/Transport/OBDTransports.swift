@@ -127,6 +127,7 @@ public final class BLEOBDTransport: NSObject, OBDTransport, CBCentralManagerDele
     private var servicesLeft = 0
     private var ignoreNextDisconnect = false
     private var preferredID: UUID?
+    private var preferredAttempt = false
 
     public func connect() async throws {
         try await open(scanAll: scanAllDevices, preferredID: preferredID)
@@ -182,6 +183,11 @@ public final class BLEOBDTransport: NSObject, OBDTransport, CBCentralManagerDele
         trace?("EVT", "Waiting for \(name)")
         bleQueue.asyncAfter(deadline: .now() + seconds) { [weak self] in
             guard let self, self.connectOpen, self.phaseTicket == ticket, !self.isConnected else { return }
+            if self.preferredAttempt {
+                self.trace?("ERR", "Remembered adapter timed out; scanning")
+                self.fallBackToScan()
+                return
+            }
             self.trace?("ERR", "Timeout: \(name)")
             self.finishConnect(.failure(OBDTransportError.connectionFailed(failure)))
         }
@@ -191,7 +197,25 @@ public final class BLEOBDTransport: NSObject, OBDTransport, CBCentralManagerDele
         _ = tryChoose(id)
     }
 
-    private func beginPeripheralConnect(_ peripheral: CBPeripheral, central: CBCentralManager) {
+    public func connectedIdentifier() -> UUID? {
+        bleQueue.sync { self.isConnected ? self.peripheral?.identifier : nil }
+    }
+
+    private func fallBackToScan() {
+        preferredAttempt = false
+        preferredID = nil
+        acceptedPeripheral = false
+        peripheral = nil
+        scanAllDevices = true
+        guard let central else {
+            finishConnect(.failure(OBDTransportError.connectionFailed("Remembered adapter timed out.")))
+            return
+        }
+        startScan(central, filtered: false)
+    }
+
+    private func beginPeripheralConnect(_ peripheral: CBPeripheral, central: CBCentralManager, remembered: Bool = false) {
+        preferredAttempt = remembered
         acceptedPeripheral = true
         central.stopScan()
         trace?("EVT", "Scan stop")
@@ -258,12 +282,12 @@ public final class BLEOBDTransport: NSObject, OBDTransport, CBCentralManagerDele
         guard connectOpen else { return }
         trace?("BLE", "Bluetooth state \(central.state.rawValue)")
         if central.state == .poweredOn {
-            if let preferredID {
+            if let preferredID, !scanAllDevices {
                 let known = central.retrievePeripherals(withIdentifiers: [preferredID])
                 if let peripheral = known.first {
                     trace?("EVT", "Connecting remembered \(peripheral.name ?? preferredID.uuidString)")
                     discovered[peripheral.identifier] = peripheral
-                    beginPeripheralConnect(peripheral, central: central)
+                    beginPeripheralConnect(peripheral, central: central, remembered: true)
                     return
                 }
                 trace?("EVT", "Remembered device was not available; scanning")
@@ -302,10 +326,6 @@ public final class BLEOBDTransport: NSObject, OBDTransport, CBCentralManagerDele
         let device = DiscoveredBluetoothDevice(id: peripheral.identifier, name: peripheral.name ?? "Unknown", rssi: RSSI.intValue, matched: matched)
         discovered[peripheral.identifier] = peripheral
         onDeviceDiscovered?(device)
-        if let preferredID, peripheral.identifier == preferredID, !acceptedPeripheral {
-            beginPeripheralConnect(peripheral, central: central)
-            return
-        }
         switch BLESelectionPolicy.decide(matched: matched, scanAll: scanAllDevices) {
         case .ignore:
             return
@@ -321,6 +341,11 @@ public final class BLEOBDTransport: NSObject, OBDTransport, CBCentralManagerDele
     public func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
         let message = "BLE connect failed \(error?.localizedDescription ?? "unknown")"
         trace?("ERR", message)
+        if preferredAttempt {
+            trace?("ERR", "Remembered adapter failed; scanning")
+            fallBackToScan()
+            return
+        }
         finishConnect(.failure(error ?? OBDTransportError.connectionFailed(message)))
     }
 
@@ -784,6 +809,8 @@ public final class GitLeafViewModel: ObservableObject {
     @Published public var adapterLog = AdapterLog()
     public var connectAttempt = 0
     @Published public var scanAllBluetooth = false
+    @Published public var hasSavedBluetoothAdapter = false
+    static let savedBLEPeripheralKey = "gitleaf_last_ble_peripheral"
     @Published public var nearbyDevices: [DiscoveredBluetoothDevice] = []
     @Published public var showLog = false
     @Published public var logEntryCount = 0
@@ -877,6 +904,7 @@ public final class GitLeafViewModel: ObservableObject {
 
     public init() {
         selectedAdapter = AdapterCatalog.all.first { $0.id == store.selectedAdapterID }
+        hasSavedBluetoothAdapter = UserDefaults.standard.string(forKey: Self.savedBLEPeripheralKey) != nil
         syncStore()
         loadPersistedHistory()
         appendTrace("EVT", "App start \(AppBuildInfo.current.logHeader)")
@@ -1074,10 +1102,15 @@ public final class GitLeafViewModel: ObservableObject {
         await setDemoEnabled(true)
     }
 
+    public func forgetSavedAdapter() {
+        UserDefaults.standard.removeObject(forKey: Self.savedBLEPeripheralKey)
+        hasSavedBluetoothAdapter = false
+        appendTrace("EVT", "Forgot saved Bluetooth adapter")
+    }
+
     public func connectDiscovered(_ id: UUID) {
         let name = nearbyDevices.first { $0.id == id }?.name ?? id.uuidString
         appendTrace("EVT", "picked \(name)")
-        UserDefaults.standard.set(id.uuidString, forKey: "gitleaf_last_ble_peripheral")
         #if canImport(CoreBluetooth)
         if liveBLE?.tryChoose(id) == true { return }
         Task { await connectBLE(scanAll: true, preferredID: id, resetList: false, freshAttempt: true) }
@@ -1134,6 +1167,11 @@ public final class GitLeafViewModel: ObservableObject {
             try await initializeELM327(on: ble)
             ble.commandTimeout = OBDTiming.commandTimeoutSeconds
             store.markReady()
+            if let id = ble.connectedIdentifier() {
+                UserDefaults.standard.set(id.uuidString, forKey: Self.savedBLEPeripheralKey)
+                hasSavedBluetoothAdapter = true
+                appendTrace("EVT", "Saved Bluetooth adapter after setup")
+            }
             syncStore()
             startLivePolling()
         } catch {
@@ -1162,7 +1200,7 @@ public final class GitLeafViewModel: ObservableObject {
         case .virtual:
             await connectDemo()
         case .ble:
-            let saved = UserDefaults.standard.string(forKey: "gitleaf_last_ble_peripheral").flatMap(UUID.init(uuidString:))
+            let saved = scanAllBluetooth ? nil : UserDefaults.standard.string(forKey: Self.savedBLEPeripheralKey).flatMap(UUID.init(uuidString:))
             await connectBLE(scanAll: scanAllBluetooth, preferredID: saved, resetList: true, freshAttempt: false)
         case .wifiTCP:
             #if canImport(Network)
@@ -1318,11 +1356,12 @@ public final class GitLeafViewModel: ObservableObject {
             }
 
             if (selectedGeneration == .ze1_40 || selectedGeneration == .ze1_62),
-               let rawG61 = await queryISO(transport, "21 61"),
-               let g61 = try? assembler.assemble(rawELMResponse: rawG61, expectedRxID: 0x7BB),
-               let extended = LeafCANParser.decodeLBCGroup61(g61) {
+               let rawG61 = await queryISO(transport, "21 61") {
                 appendTrace("EVT", LeafCANParser.describePollReply(command: "21 61", raw: rawG61, expectedRxID: 0x7BB))
-                store.mergeGroup61(hxPct: extended.hxPct, sohPct: extended.sohPct)
+                if let g61 = try? assembler.assemble(rawELMResponse: rawG61, expectedRxID: 0x7BB),
+                   let extended = LeafCANParser.decodeLBCGroup61(g61) {
+                    store.mergeGroup61(hxPct: extended.hxPct, sohPct: extended.sohPct)
+                }
             }
 
             let shunts: [Bool]
@@ -1432,7 +1471,7 @@ public final class GitLeafViewModel: ObservableObject {
     private func appendTrace(_ direction: String, _ text: String) {
         let kind = AdapterLogKind(rawValue: direction) ?? .evt
         adapterLog.append(kind: kind, text: text, now: Date())
-        logEntryCount = adapterLog.entryCount
+        logEntryCount = adapterLog.appendSerial
     }
 
     private func appendRXLines(_ text: String) {

@@ -112,6 +112,7 @@ public struct CockpitReadings: Equatable, Sendable {
     public var rlPsi: Double?
     public var rrPsi: Double?
     public var rangeKm: Double?
+    public var healthKeptSeconds: Double?
 
     public init(
         realSocPct: Double? = nil,
@@ -131,7 +132,8 @@ public struct CockpitReadings: Equatable, Sendable {
         frPsi: Double? = nil,
         rlPsi: Double? = nil,
         rrPsi: Double? = nil,
-        rangeKm: Double? = nil
+        rangeKm: Double? = nil,
+        healthKeptSeconds: Double? = nil
     ) {
         self.realSocPct = realSocPct
         self.dashSocPct = dashSocPct
@@ -151,6 +153,7 @@ public struct CockpitReadings: Equatable, Sendable {
         self.rlPsi = rlPsi
         self.rrPsi = rrPsi
         self.rangeKm = rangeKm
+        self.healthKeptSeconds = healthKeptSeconds
     }
 }
 
@@ -236,7 +239,11 @@ public enum CockpitDisplay {
         let soh = readings.sohPct.map { String(format: "%.1f%%", $0) } ?? "—"
         let sohSub: String
         if let hx = readings.hxPct, let ahr = readings.ahr {
-            sohSub = String(format: "Hx %.1f%% • %.1f Ah", hx, ahr)
+            if let age = readings.healthKeptSeconds, age >= 2 {
+                sohSub = String(format: "Hx %.1f%% • %.1f Ah · kept %.0fs", hx, ahr, age)
+            } else {
+                sohSub = String(format: "Hx %.1f%% • %.1f Ah", hx, ahr)
+            }
         } else {
             sohSub = "—"
         }
@@ -287,6 +294,7 @@ public enum AdapterReply: Sendable {
     case noData
     case garbage
     case notReady(length: Int)
+    case refused(String)
     case battery(LeafBatterySummary)
     case tpms(LeafTPMS)
 }
@@ -300,6 +308,10 @@ public enum AdapterReplyClassifier {
             let upper = text.uppercased()
             for rxID: UInt16 in [0x7BB, 0x765] {
                 let frames = ISOTPAssembler().parseELMLines(text, expectedRxID: rxID)
+                if let payload = try? ISOTPAssembler().assemble(frames: frames),
+                   let reason = LeafCANParser.group1Refusal(payload) {
+                    return .refused(reason)
+                }
                 if let payload = try? ISOTPAssembler().assemble(frames: frames),
                    let summary = LeafCANParser.decodeLBCGroup1(payload) {
                     return .battery(summary)
@@ -357,6 +369,7 @@ public final class TelemetryStore {
     private var wakeUpReplies = 0
     private var rememberedHx: Double?
     private var rememberedSoh: Double?
+    private var healthDecodedAt: Date?
 
     public init(savedAdapterID: String? = nil) {
         selectedAdapterID = AdapterSelectionStore.initialID(saved: savedAdapterID)
@@ -455,7 +468,7 @@ public final class TelemetryStore {
             consecutiveFailures += 1
             sawNoData = true
             sawParseError = false
-        case .garbage:
+        case .garbage, .refused:
             consecutiveFailures += 1
             sawNoData = false
             sawParseError = true
@@ -484,9 +497,13 @@ public final class TelemetryStore {
     }
 
     /// Group `61` health. It does not refresh `lastDecodeAt` or the failure count.
-    public func mergeGroup61(hxPct: Double, sohPct: Double) {
+    public func mergeGroup61(hxPct: Double, sohPct: Double, now: Date = Date()) {
+        guard LeafCANParser.refusal(voltageV: nil, currentA: nil, socPct: nil, ampHours: nil, hxPct: hxPct, sohPct: sohPct) == nil else {
+            return
+        }
         rememberedHx = hxPct
         rememberedSoh = sohPct
+        healthDecodedAt = now
         guard !demoEnabled, group1ThisPoll, let current = battery else { return }
         battery = LeafBatterySummary(
             packVoltageV: current.packVoltageV,
@@ -549,8 +566,9 @@ public final class TelemetryStore {
         dtcs = value
     }
 
-    public func readings(generation: LeafGeneration) -> CockpitReadings {
+    public func readings(generation: LeafGeneration, now: Date = Date()) -> CockpitReadings {
         let range = battery?.remainingKwh.map { LeafCANParser.estimateRangeKm(remainingKwh: $0) }
+        let kept = healthDecodedAt.map { max(0, now.timeIntervalSince($0)) }
         return CockpitReadings(
             realSocPct: battery?.realSocPct,
             dashSocPct: battery?.dashSocPct,
@@ -569,7 +587,8 @@ public final class TelemetryStore {
             frPsi: tpms?.frPsi,
             rlPsi: tpms?.rlPsi,
             rrPsi: tpms?.rrPsi,
-            rangeKm: range
+            rangeKm: range,
+            healthKeptSeconds: kept
         )
     }
 
@@ -580,9 +599,18 @@ public final class TelemetryStore {
     public var showsNumericValues: Bool { state == .live || state == .demo }
 
     private func acceptBattery(_ summary: LeafBatterySummary, now: Date) {
-        guard !DemoFingerprint.matches(summary) else {
+        if DemoFingerprint.matches(summary)
+            || LeafCANParser.refusal(
+                voltageV: summary.packVoltageV,
+                currentA: summary.packCurrentA,
+                socPct: summary.realSocPct,
+                ampHours: summary.ahr,
+                hxPct: summary.hxPct,
+                sohPct: summary.sohPct
+            ) != nil {
             sawParseError = true
             sawNoData = false
+            consecutiveFailures += 1
             recompute(now: now)
             return
         }
@@ -627,6 +655,7 @@ public final class TelemetryStore {
         wakeUpReplies = 0
         rememberedHx = nil
         rememberedSoh = nil
+        healthDecodedAt = nil
     }
 
     private func recompute(now: Date = Date()) {

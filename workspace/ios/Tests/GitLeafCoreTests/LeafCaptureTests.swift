@@ -2,6 +2,48 @@ import XCTest
 @testable import GitLeafCore
 
 enum LeafCaptures {
+    static func ze1(voltageV: Double, currentA: Double, socPct: Double, ampHours: Double) -> [UInt8] {
+        var payload = [UInt8](repeating: 0, count: 0x35)
+        payload[0] = 0x61
+        payload[1] = 0x01
+        let currentBits = UInt32(bitPattern: Int32((currentA * 1024).rounded()))
+        payload[2] = UInt8((currentBits >> 24) & 0xFF)
+        payload[3] = UInt8((currentBits >> 16) & 0xFF)
+        payload[4] = UInt8((currentBits >> 8) & 0xFF)
+        payload[5] = UInt8(currentBits & 0xFF)
+        let volts = UInt16((voltageV * 100).rounded())
+        payload[20] = UInt8(volts >> 8)
+        payload[21] = UInt8(volts & 0xFF)
+        let soc = UInt32(max(0, (socPct * 10000).rounded()))
+        payload[33] = UInt8((soc >> 16) & 0xFF)
+        payload[34] = UInt8((soc >> 8) & 0xFF)
+        payload[35] = UInt8(soc & 0xFF)
+        let ah = UInt32(max(0, (ampHours * 10000).rounded()))
+        payload[37] = UInt8((ah >> 16) & 0xFF)
+        payload[38] = UInt8((ah >> 8) & 0xFF)
+        payload[39] = UInt8(ah & 0xFF)
+        return payload
+    }
+
+    static func elm(_ payload: [UInt8]) -> String {
+        var lines: [String] = []
+        let total = payload.count
+        var first = [UInt8(0x10 | UInt8((total >> 8) & 0x0F)), UInt8(total & 0xFF)]
+        first.append(contentsOf: payload.prefix(6))
+        lines.append("7BB " + first.map { String(format: "%02X", $0) }.joined(separator: " "))
+        var offset = 6
+        var seq = 1
+        while offset < total {
+            let end = min(offset + 7, total)
+            var frame = [UInt8(0x20 | UInt8(seq & 0x0F))]
+            frame.append(contentsOf: payload[offset..<end])
+            lines.append("7BB " + frame.map { String(format: "%02X", $0) }.joined(separator: " "))
+            offset = end
+            seq += 1
+        }
+        return lines.joined(separator: "\r") + "\r>"
+    }
+
     /// OVMS ZE1 `PollReply_Battery` capture (`vehicle_nissanleaf.cpp`), spaced ATH1 lines.
     static let ze1Spaced = """
     7BB 10 35 61 01 FF FF FC 18
@@ -80,7 +122,12 @@ final class LeafCaptureTests: XCTestCase {
         XCTAssertNil(summary.hxPct)
         XCTAssertNil(summary.sohPct)
         XCTAssertNil(summary.gids)
-        XCTAssertEqual(LeafCANParser.describePollReply(command: "21 01", raw: LeafCaptures.ze1Spaced, expectedRxID: 0x7BB), "decoded 21 01 OK len=53 layout=ZE1")
+        let described = LeafCANParser.describePollReply(command: "21 01", raw: LeafCaptures.ze1Spaced, expectedRxID: 0x7BB)
+        XCTAssertTrue(described.contains("decoded 21 01 OK"))
+        XCTAssertTrue(described.contains("V=381.73"))
+        XCTAssertTrue(described.contains("SoC=80.40"))
+        XCTAssertTrue(described.contains("Ah=111.71"))
+        XCTAssertTrue(described.contains("raw="))
     }
 
     func testAZE0CaptureUsesTheShorterLayout() throws {
@@ -166,11 +213,45 @@ final class LeafCaptureTests: XCTestCase {
         XCTAssertEqual(BLESelectionPolicy.decide(matched: false, scanAll: true), .listOnly)
     }
 
+    /// Synthetic 8-byte fixture, not a car capture. OVMS and Battery-Emulator publish the
+    /// `21 61` offsets (`PollReply_BMS_SOH`) but not a full 329-byte hex dump.
     func testGroup61OffsetsAreHxThenSOH() {
         let payload: [UInt8] = [0x61, 0x61, 0x25, 0xB2, 0x23, 0xA0, 0x0A, 0x00]
         let health = LeafCANParser.decodeLBCGroup61(payload)
-        XCTAssertEqual(health?.hxPct, 96.5)
-        XCTAssertEqual(health?.sohPct, 91.2)
+        XCTAssertEqual(health?.hxPct, 96.5, "synthetic fixture, not a field capture")
+        XCTAssertEqual(health?.sohPct, 91.2, "synthetic fixture, not a field capture")
         XCTAssertNil(LeafCANParser.decodeTPMS([0x61, 0x02, 0x01, 0x02, 0x03, 0x04]))
+    }
+
+    func testImplausibleGroup1IsRefusedAndNotLive() {
+        let wild = LeafCaptures.ze1(voltageV: 125, currentA: -0.98, socPct: 0.04, ampHours: 0.99)
+        XCTAssertNil(LeafCANParser.decodeLBCGroup1(wild))
+        XCTAssertNotNil(LeafCANParser.group1Refusal(wild))
+        let text = LeafCaptures.elm(wild)
+        let described = LeafCANParser.describePollReply(command: "21 01", raw: text, expectedRxID: 0x7BB)
+        XCTAssertTrue(described.hasPrefix("REFUSED:"))
+        let store = TelemetryStore()
+        store.markReady()
+        store.ingest(result: .success(text))
+        XCTAssertEqual(store.state, .parseError)
+        XCTAssertNil(store.battery)
+        XCTAssertNotEqual(store.state, .live)
+    }
+
+    func testMeasurementBoundaries() {
+        XCTAssertNotNil(LeafCANParser.decodeLBCGroup1(LeafCaptures.ze1(voltageV: 240, currentA: 0, socPct: 0, ampHours: 15)))
+        XCTAssertNotNil(LeafCANParser.decodeLBCGroup1(LeafCaptures.ze1(voltageV: 410, currentA: 399, socPct: 100, ampHours: 220)))
+        XCTAssertNil(LeafCANParser.decodeLBCGroup1(LeafCaptures.ze1(voltageV: 239.99, currentA: 0, socPct: 50, ampHours: 80)))
+        XCTAssertNil(LeafCANParser.decodeLBCGroup1(LeafCaptures.ze1(voltageV: 410.01, currentA: 0, socPct: 50, ampHours: 80)))
+        XCTAssertNil(LeafCANParser.decodeLBCGroup1(LeafCaptures.ze1(voltageV: 360, currentA: 400, socPct: 50, ampHours: 80)))
+        XCTAssertNil(LeafCANParser.decodeLBCGroup1(LeafCaptures.ze1(voltageV: 360, currentA: -400, socPct: 50, ampHours: 80)))
+        XCTAssertNil(LeafCANParser.decodeLBCGroup1(LeafCaptures.ze1(voltageV: 360, currentA: 0, socPct: 100.01, ampHours: 80)))
+        XCTAssertNil(LeafCANParser.decodeLBCGroup1(LeafCaptures.ze1(voltageV: 360, currentA: 0, socPct: 150, ampHours: 80)))
+        XCTAssertNil(LeafCANParser.decodeLBCGroup1(LeafCaptures.ze1(voltageV: 360, currentA: 0, socPct: 50, ampHours: 14.99)))
+        XCTAssertNil(LeafCANParser.decodeLBCGroup1(LeafCaptures.ze1(voltageV: 360, currentA: 0, socPct: 50, ampHours: 220.01)))
+        XCTAssertNil(LeafCANParser.decodeLBCGroup61([0x61, 0x61, 0x00, 0x64, 0x13, 0x88]))
+        XCTAssertNotNil(LeafCANParser.decodeLBCGroup61([0x61, 0x61, 0x07, 0xD0, 0x13, 0x88]))
+        XCTAssertNotNil(LeafCANParser.decodeLBCGroup61([0x61, 0x61, 0x2E, 0xE0, 0x27, 0x10]))
+        XCTAssertNil(LeafCANParser.decodeLBCGroup61([0x61, 0x61, 0x0B, 0xB8, 0x13, 0x87]))
     }
 }

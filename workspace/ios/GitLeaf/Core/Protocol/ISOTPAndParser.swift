@@ -188,38 +188,88 @@ public enum LeafCANParser {
         }
     }
 
+    /// Pack figures a real Leaf can produce. Anything outside is a bad decode, not a live reading.
+    /// Ah spans a worn 24 kWh pack through a 62 kWh pack.
+    public enum MeasurementLimits {
+        public static let minPackVoltageV = 240.0
+        public static let maxPackVoltageV = 410.0
+        public static let maxAbsCurrentA = 400.0
+        public static let minAmpHours = 15.0
+        public static let maxAmpHours = 220.0
+        public static let minStateOfHealth = 50.0
+        public static let maxStateOfHealth = 100.0
+        public static let minHx = 20.0
+        public static let maxHx = 120.0
+    }
+
+    /// Why a structurally valid frame is not shown.
+    public static func group1Refusal(_ payload: [UInt8]) -> String? {
+        guard payload.count >= 2, payload[0] == 0x61, payload[1] == 0x01,
+              let layout = group1Layout(length: payload.count) else { return nil }
+        let currentA = Double(i32(payload, 2)) / 1024.0
+        let voltageV = Double(u16(payload, 20)) / 100.0
+        let socPct: Double
+        let ahr: Double
+        let hx: Double?
+        switch layout {
+        case .ze0, .aze0:
+            hx = Double(u16(payload, 28)) / 100.0
+            socPct = Double(u24(payload, 31)) / 10000.0
+            ahr = Double(u24(payload, 35)) / 10000.0
+        case .ze1:
+            hx = nil
+            socPct = Double(u24(payload, 33)) / 10000.0
+            ahr = Double(u24(payload, 37)) / 10000.0
+        }
+        return refusal(voltageV: voltageV, currentA: currentA, socPct: socPct, ampHours: ahr, hxPct: hx, sohPct: nil)
+    }
+
+    public static func group61Refusal(_ payload: [UInt8]) -> String? {
+        guard payload.count >= 6, payload[0] == 0x61, payload[1] == 0x61 else { return nil }
+        let hx = Double(u16(payload, 2)) / 100.0
+        let soh = Double(u16(payload, 4)) / 100.0
+        return refusal(voltageV: nil, currentA: nil, socPct: nil, ampHours: nil, hxPct: hx, sohPct: soh)
+    }
+
     /// Group 1 (`61 01`). GIDs, QC and L1/L2 are not in this reply. ZE1 Hx and SOH come from group `61`.
+    ///
+    /// Layout and offsets, payload including the `61 01` header:
+    /// - OVMS `PollReply_Battery`, `vehicle_nissanleaf.cpp` (length 39/41/51 is the body after `61 01`; add 2).
+    ///   https://github.com/openvehicles/Open-Vehicle-Monitoring-System-3/blob/master/vehicle/OVMS.V3/components/vehicle_nissanleaf/src/vehicle_nissanleaf.cpp
+    /// - Battery-Emulator `NissanLeafBattery::handle_incoming_can_frame` group `0x01`.
+    ///   https://github.com/dalathegreat/Battery-Emulator/blob/main/Software/src/battery/NISSAN-LEAF-BATTERY.cpp
+    /// Voltage is bytes 20–21 / 100 on every generation. ZE1 SoC is bytes 33–35 / 10000 and Ah is bytes 37–39 / 10000.
     public static func decodeLBCGroup1(_ payload: [UInt8], generation: LeafGeneration = .ze1_40) -> LeafBatterySummary? {
         _ = generation
-        guard payload.count >= 2, payload[0] == 0x61, payload[1] == 0x01,
+        guard group1Refusal(payload) == nil,
+              payload.count >= 2, payload[0] == 0x61, payload[1] == 0x01,
               let layout = group1Layout(length: payload.count) else { return nil }
 
         let currentA = Double(i32(payload, 2)) / 1024.0
         let voltageV = Double(u16(payload, 20)) / 100.0
         let powerKw = (voltageV * currentA) / 1000.0
         let hx: Double?
-        let socRaw: Int
-        let ahrRaw: Int
+        let socPct: Double
+        let ahr: Double
         switch layout {
         case .ze0, .aze0:
             hx = Double(u16(payload, 28)) / 100.0
-            socRaw = u24(payload, 31)
-            ahrRaw = u24(payload, 35)
+            socPct = Double(u24(payload, 31)) / 10000.0
+            ahr = Double(u24(payload, 35)) / 10000.0
         case .ze1:
             hx = nil
-            socRaw = u24(payload, 33)
-            ahrRaw = u24(payload, 37)
+            socPct = Double(u24(payload, 33)) / 10000.0
+            ahr = Double(u24(payload, 37)) / 10000.0
         }
-        let realSocPct = min(100.0, max(0.0, Double(socRaw) / 10000.0))
-        let dashSocPct = min(100.0, max(0.0, (realSocPct - 5.0) / 0.92))
+        let dashSocPct = min(100.0, max(0.0, (socPct - 5.0) / 0.92))
         return LeafBatterySummary(
             packVoltageV: round2(voltageV),
             packCurrentA: round2(currentA),
             powerKw: round2(powerKw),
             hxPct: hx.map(round2),
-            realSocPct: round2(realSocPct),
+            realSocPct: round2(socPct),
             dashSocPct: (dashSocPct * 10).rounded() / 10,
-            ahr: round2(Double(ahrRaw) / 10000.0),
+            ahr: round2(ahr),
             sohPct: nil,
             gids: nil,
             remainingKwh: nil,
@@ -234,8 +284,13 @@ public enum LeafCANParser {
     }
 
     /// ZE1 `21 61` -> `61 61`. Byte 2 is Hx, byte 4 is SOH. Bytes 6–7 are not usable kWh.
+    ///
+    /// OVMS `PollReply_BMS_SOH` reads SOH from the body after the service header (`vehicle_nissanleaf.cpp`, group 0x61 poll).
+    /// With the `61 61` header kept, Hx is bytes 2–3 / 100 and SOH is bytes 4–5 / 100.
+    /// https://github.com/openvehicles/Open-Vehicle-Monitoring-System-3/blob/master/vehicle/OVMS.V3/components/vehicle_nissanleaf/src/vehicle_nissanleaf.cpp
     public static func decodeLBCGroup61(_ payload: [UInt8]) -> LBCGroup61? {
-        guard payload.count >= 6, payload[0] == 0x61, payload[1] == 0x61 else { return nil }
+        guard group61Refusal(payload) == nil,
+              payload.count >= 6, payload[0] == 0x61, payload[1] == 0x61 else { return nil }
         return LBCGroup61(
             hxPct: round2(Double(u16(payload, 2)) / 100.0),
             sohPct: round2(Double(u16(payload, 4)) / 100.0)
@@ -247,15 +302,27 @@ public enum LeafCANParser {
         let frames = assembler.parseELMLines(raw, expectedRxID: expectedRxID)
         let payload = try? assembler.assemble(frames: frames)
         let len = payload?.count ?? 0
-        let head = payload?.prefix(4).map { String(format: "%02X", $0) }.joined(separator: " ") ?? ""
+        let rawHex = payload.map { hex($0, limit: 24) } ?? ""
         guard let payload else {
-            return "decode \(command) failed len=0 head=\(head)"
+            return "decode \(command) failed len=0"
         }
         if payload.count >= 2, payload[0] == 0x61, payload[1] == 0x01 {
-            if let layout = group1Layout(length: payload.count) {
-                return "decoded \(command) OK len=\(len) layout=\(layout.rawValue)"
+            if let reason = group1Refusal(payload) {
+                return "REFUSED: \(reason) len=\(len) raw=\(rawHex)"
             }
-            return "decoded \(command) waiting len=\(len) head=\(head)"
+            if let layout = group1Layout(length: payload.count), let summary = decodeLBCGroup1(payload) {
+                let hx = summary.hxPct.map { String(format: "%.2f", $0) } ?? "—"
+                return "decoded \(command) OK len=\(len) layout=\(layout.rawValue) V=\(String(format: "%.2f", summary.packVoltageV)) A=\(String(format: "%.2f", summary.packCurrentA)) SoC=\(String(format: "%.2f", summary.realSocPct)) Ah=\(String(format: "%.2f", summary.ahr)) Hx=\(hx) SOH=— raw=\(rawHex)"
+            }
+            return "decoded \(command) waiting len=\(len) raw=\(rawHex)"
+        }
+        if payload.count >= 2, payload[0] == 0x61, payload[1] == 0x61 {
+            if let reason = group61Refusal(payload) {
+                return "REFUSED: \(reason) len=\(len) raw=\(rawHex)"
+            }
+            if let health = decodeLBCGroup61(payload) {
+                return "decoded 21 61 OK len=\(len) Hx=\(String(format: "%.2f", health.hxPct)) SOH=\(String(format: "%.2f", health.sohPct)) raw=\(rawHex)"
+            }
         }
         if payload.count >= 2, payload[0] == 0x61 {
             let label: String
@@ -263,13 +330,58 @@ public enum LeafCANParser {
             case 0x02: label = "21 02 cells"
             case 0x04: label = "21 04 temps"
             case 0x06: label = "21 06 shunts"
-            case 0x61: label = "21 61 health"
             case 0x0E: label = "21 0E tpms"
             default: label = String(format: "61 %02X", payload[1])
             }
-            return "decoded \(label) OK len=\(len)"
+            return "decoded \(label) OK len=\(len) raw=\(rawHex)"
         }
-        return "decode \(command) failed len=\(len) head=\(head)"
+        return "decode \(command) failed len=\(len) raw=\(rawHex)"
+    }
+
+    public static func refusal(
+        voltageV: Double?,
+        currentA: Double?,
+        socPct: Double?,
+        ampHours: Double?,
+        hxPct: Double?,
+        sohPct: Double?
+    ) -> String? {
+        if let voltageV {
+            if !voltageV.isFinite || voltageV < MeasurementLimits.minPackVoltageV || voltageV > MeasurementLimits.maxPackVoltageV {
+                return String(format: "pack voltage %.2f V outside %.0f–%.0f", voltageV, MeasurementLimits.minPackVoltageV, MeasurementLimits.maxPackVoltageV)
+            }
+        }
+        if let currentA {
+            if !currentA.isFinite || abs(currentA) >= MeasurementLimits.maxAbsCurrentA {
+                return String(format: "current %.2f A at or beyond ±%.0f", currentA, MeasurementLimits.maxAbsCurrentA)
+            }
+        }
+        if let socPct {
+            if !socPct.isFinite || socPct < 0 || socPct > 100 {
+                return String(format: "SoC %.2f%% outside 0–100", socPct)
+            }
+        }
+        if let ampHours {
+            if !ampHours.isFinite || ampHours < MeasurementLimits.minAmpHours || ampHours > MeasurementLimits.maxAmpHours {
+                return String(format: "Ah %.2f outside %.0f–%.0f", ampHours, MeasurementLimits.minAmpHours, MeasurementLimits.maxAmpHours)
+            }
+        }
+        if let hxPct {
+            if !hxPct.isFinite || hxPct < MeasurementLimits.minHx || hxPct > MeasurementLimits.maxHx {
+                return String(format: "Hx %.2f outside %.0f–%.0f", hxPct, MeasurementLimits.minHx, MeasurementLimits.maxHx)
+            }
+        }
+        if let sohPct {
+            if !sohPct.isFinite || sohPct < MeasurementLimits.minStateOfHealth || sohPct > MeasurementLimits.maxStateOfHealth {
+                return String(format: "SOH %.2f%% outside %.0f–%.0f", sohPct, MeasurementLimits.minStateOfHealth, MeasurementLimits.maxStateOfHealth)
+            }
+        }
+        return nil
+    }
+
+    private static func hex(_ bytes: [UInt8], limit: Int) -> String {
+        let shown = bytes.prefix(limit).map { String(format: "%02X", $0) }.joined(separator: " ")
+        return bytes.count > limit ? shown + " …" : shown
     }
 
     private static func round2(_ value: Double) -> Double { (value * 100).rounded() / 100 }

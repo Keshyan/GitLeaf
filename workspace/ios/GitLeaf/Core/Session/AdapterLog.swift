@@ -35,6 +35,8 @@ public struct AdapterLog: Equatable, Sendable {
     }
 
     public private(set) var entryCount = 0
+    /// Increases on every append and is not reduced when the ring drops old lines.
+    public private(set) var appendSerial = 0
 
     private var preamble: [Stored] = []
     private var ring: [Stored] = []
@@ -58,6 +60,7 @@ public struct AdapterLog: Equatable, Sendable {
         let redacted = LogRedactor().redact(flat)
         let line = Self.format(time: now, previous: previous, kind: kind, text: redacted)
         let stored = Stored(time: now, kind: kind, text: flat, line: line, bytes: line.utf8.count + 1)
+        appendSerial += 1
         if collectingPreamble {
             preamble.append(stored)
             lastPreambleTime = now
