@@ -45,6 +45,14 @@ struct AdapterGarageView: View {
                     #endif
                 }
 
+                Section("Known limitations") {
+                    ForEach(KnownLimitations.items, id: \.self) { item in
+                        Text(item)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
                 Section("Connection Status") {
                     HStack {
                         Label(vm.isConnected ? "Connected (\(vm.adapterTier.rawValue))" : "Disconnected",

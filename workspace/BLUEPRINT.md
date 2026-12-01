@@ -120,3 +120,7 @@ GitLeaf/
 ### Verification Plan
 1. **Local Windows Verification (`dev-squad` Gate)**: `python .agent/skills/dev-squad/scripts/verify.py GitLeaf/workspace` runs `ruff` static analysis and `pytest` against `test_main.py` covering ISO-TP reassembly, all Leaf generation decoders (96 cells, thermistors, SOH/Hx/GIDs, TPMS, DTCs), adapter probing & v2.1 clone fallback, and the Park-Only safety interlock.
 2. **iOS Verification**: `Package.swift` + XcodeGen `project.yml` + GitHub Actions `macos-latest` workflow compiles and runs `XCTest` for the SwiftUI & CoreBluetooth/Network codebase.
+
+## Known limitations
+
+Shown in the app (Adapter, Known limitations) and in `README.md`. Pack temperature from group 4 is unverified on a ZE1. The power sign is unverified. The dash SoC formula is a heuristic. GIDs, usable kWh, range, and charge counts are blank. TPMS and VCM decodes are unverified. 12 V is log-only. STmin 0 may overrun slow clones. ZE1 trips have no energy figure. The DTC read covers the battery computer only. Nothing has been validated on hardware yet.
